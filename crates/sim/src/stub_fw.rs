@@ -1,8 +1,9 @@
-//! Fixed-schedule firmware used as a fixture for the bench: the firmware core's crank decoder, sequential injection and spark at
-//! fixed angles and times, watchdog kicks, readback-based fault detection. S4 replaces it with the real core.
+//! Fixed-schedule firmware used as a fixture for the bench: the firmware core's crank decoder and scheduler
+//! with a fixed plan, watchdog kicks, readback-based fault detection. S4 replaces it with the real core.
 use crate::boardfile::Board;
 use lughesen_board::{self as lb, Level};
 use lughesen_core::decoder::{CamConfig, Decoder, DecoderConfig, Event};
+use lughesen_core::scheduler::{Cylinder, Plan, Scheduler, SchedulerConfig};
 use lughesen_hal::*;
 
 #[derive(Clone, Debug)]
@@ -13,6 +14,8 @@ pub struct StubConfig {
     pub advance_deg: f64,
     pub dwell_us: f64,
     pub inj_us: f64,
+    /// Command-to-coil delay taken off the ignition edges.
+    pub ign_delay_us: f64,
     pub inj_start_btdc_deg: f64,
     pub kick_every_ms: u32,
     pub readback_every_ms: u32,
@@ -49,7 +52,7 @@ pub struct KnockStub {
 
 impl Default for StubConfig {
     fn default() -> Self {
-        StubConfig { cylinders: 8, teeth: 36, missing: 1, advance_deg: 10.0, dwell_us: 3000.0, inj_us: 3000.0,
+        StubConfig { cylinders: 8, teeth: 36, missing: 1, advance_deg: 10.0, dwell_us: 3000.0, inj_us: 3000.0, ign_delay_us: 0.0,
             inj_start_btdc_deg: 360.0, kick_every_ms: 20, readback_every_ms: 10, settle_us: 100.0,
             tdc_deg: (0..8).map(|i| i as f64 * 90.0).collect(), rev0_tooth_deg: 0.0, cam_deg: 650.0, crank_falling: false, crank_delay_us: 0.0, planned_fuel_mg: None,
             firing_order: (1..=8).collect(), knock: None, wideband: None }
@@ -73,10 +76,8 @@ pub struct StubFirmware {
     rb: Vec<OutputId>,
     /// Set at `init`; none for a wheel the decoder does not know (the plant is driven by the ideal ECU).
     dec: Option<Decoder>,
+    sch: Option<Scheduler>,
     ms: u32,
-    slot_map: Vec<Option<(OutputId, Level)>>,
-    on: Vec<bool>,
-    last_change: Vec<Option<Ticks>>,
     mismatch: Vec<u8>,
     detected: Vec<bool>,
     /// Per knock channel (index into `KnockStub::channels`): its id, and the cylinder of the running capture.
@@ -89,7 +90,6 @@ pub struct StubFirmware {
 impl StubFirmware {
     pub fn new(cfg: StubConfig, board: &Board) -> Self {
         let find = |n: &str| OutputId::find(n).expect("output in the board description");
-        let n = lb::out::ALL.len();
         StubFirmware {
             inj: lb::INJ.iter().take(cfg.cylinders).map(|o| find(o.name)).collect(),
             ign: lb::IGN.iter().take(cfg.cylinders).map(|o| find(o.name)).collect(),
@@ -98,10 +98,8 @@ impl StubFirmware {
             cam: InputId::find("TRIG_CAM1"),
             rb: board.readback_order.iter().map(|&i| OutputId(board.outputs[i].id as u8)).collect(),
             dec: None,
+            sch: None,
             ms: 0,
-            slot_map: vec![None; 32],
-            on: vec![false; n],
-            last_change: vec![None; n],
             mismatch: vec![0; 32],
             detected: vec![false; 32],
             knock_ch: cfg.knock.iter().flat_map(|k| k.channels.iter())
@@ -143,67 +141,32 @@ impl StubFirmware {
 
     fn tdc(&self, cyl: usize) -> f64 { self.cfg.tdc_deg[cyl] }
 
-    fn schedule<H: Hal>(&mut self, hal: &mut H, out: OutputId, level: Level, at: Ticks) {
-        if let Ok(s) = hal.schedule(out, level, at) {
-            self.slot_map[s.0 as usize] = Some((out, level));
-        }
-    }
-
     /// The crank decoder, once `init` has run.
     pub fn decoder(&self) -> Option<&Decoder> { self.dec.as_ref() }
 
-    /// Position lost: nothing new may start; what is on ends as planned.
+    /// The scheduler, once `init` has run.
+    pub fn scheduler(&self) -> Option<&Scheduler> { self.sch.as_ref() }
+
+    /// Position lost: the scheduler starts nothing new and ends what is on.
     fn on_decoder_event<H: Hal>(&mut self, hal: &mut H, e: Event) {
         if !matches!(e, Event::Lost(_)) {
             return;
         }
-        for (i, s) in self.slot_map.iter_mut().enumerate() {
-            if s.is_some_and(|(out, level)| level == out.output().active && !self.on[out.0 as usize]) {
-                hal.cancel(Slot(i as u8));
-                *s = None;
-            }
+        if let Some(s) = &mut self.sch {
+            s.on_position_lost(hal);
         }
     }
 
     fn on_tooth<H: Hal>(&mut self, hal: &mut H, at: Ticks) {
         let Some(e) = self.dec.as_mut().map(|d| d.on_crank_edge(at)) else { return };
         self.on_decoder_event(hal, e);
-        let Some(d) = &self.dec else { return };
+        let (Some(d), Some(s)) = (&self.dec, &mut self.sch) else { return };
+        s.on_tooth(hal, d);
         let Some(w) = d.window() else { return };
         if let Some(angle_deg) = d.cycle_deg(hal.now()) {
             hal.note(Note::CrankPosition { angle_deg });
         }
-        let pitch = self.pitch();
-        let (at, angle, span, ticks_per_deg) = (w.at, w.angle_deg as f64, w.span_deg as f64, w.ticks_per_deg as f64);
-        let hz = hal.tick_hz() as f64;
-        let dwell_deg = self.cfg.dwell_us * 1e-6 * hz / ticks_per_deg;
-        let inj_deg = self.cfg.inj_us * 1e-6 * hz / ticks_per_deg;
-        self.arm_knock(hal, angle, span, at, ticks_per_deg);
-        for cyl in 0..self.cfg.cylinders {
-            let spark = self.tdc(cyl) - self.cfg.advance_deg;
-            let inj = self.tdc(cyl) - self.cfg.inj_start_btdc_deg;
-            let (ign, injo) = (self.ign[cyl], self.inj[cyl]);
-            let events = [
-                (spark - dwell_deg, ign, true, false),
-                (spark, ign, false, true),
-                (inj, injo, true, false),
-                (inj + inj_deg, injo, false, false),
-            ];
-            for (ev, out, on, is_spark) in events {
-                let d = (ev - angle).rem_euclid(720.0);
-                if d >= pitch / 2.0 && d < span + pitch / 2.0 {
-                    let o = out.output();
-                    let level = if on { o.active } else { o.idle };
-                    if is_spark {
-                        hal.note(Note::SparkPlanned { out, angle_deg: spark.rem_euclid(720.0) as f32 });
-                    }
-                    if let (Some(mass_mg), true, true) = (self.cfg.planned_fuel_mg, on, out == injo) {
-                        hal.note(Note::FuelPlanned { out, mass_mg });
-                    }
-                    self.schedule(hal, out, level, at.add((d * ticks_per_deg).round() as u32));
-                }
-            }
-        }
+        self.arm_knock(hal, w.angle_deg as f64, w.span_deg as f64, w.at, w.ticks_per_deg as f64);
     }
 }
 
@@ -221,6 +184,20 @@ impl<H: Hal> Firmware<H> for StubFirmware {
                 sensor_delay_ticks: (self.cfg.crank_delay_us * 1e-6 * hz as f64).round() as u32,
                 stall_ticks: hz / 4,
             }).expect("a wheel the decoder supports"));
+            let ticks = |us: f64| (us * 1e-6 * hz as f64).round() as u32;
+            let cyl: Vec<Cylinder> = (0..self.cfg.cylinders).map(|i| Cylinder { ign: self.ign[i], inj: self.inj[i], tdc_deg: self.tdc(i) as f32 }).collect();
+            let mut sch = Scheduler::new(SchedulerConfig {
+                slots: lb::TIMERS.iter().filter(|t| t.role == lb::TimerRole::CompareSlot).count() as u8,
+                ign_delay_ticks: ticks(self.cfg.ign_delay_us),
+                min_dwell_ticks: ticks(1050.0),
+                max_dwell_ticks: ticks(7500.0),
+                max_duty: 0.85,
+            }, &cyl).expect("a schedule the core supports");
+            for i in 0..cyl.len() {
+                sch.set_plan(i, Plan { advance_deg: self.cfg.advance_deg as f32, dwell_ticks: ticks(self.cfg.dwell_us),
+                    inj_start_btdc_deg: self.cfg.inj_start_btdc_deg as f32, inj_ticks: ticks(self.cfg.inj_us), fuel_mg: self.cfg.planned_fuel_mg });
+            }
+            self.sch = Some(sch);
         }
         for o in lb::INJ.iter().chain(&lb::IGN).chain(&lb::LS).chain(&lb::HS) {
             if let Some(id) = OutputId::find(o.name) {
@@ -244,10 +221,8 @@ impl<H: Hal> Firmware<H> for StubFirmware {
     }
 
     fn on_compare(&mut self, hal: &mut H, slot: Slot) {
-        if let Some((out, level)) = self.slot_map[slot.0 as usize].take() {
-            let i = out.0 as usize;
-            self.on[i] = level == out.output().active;
-            self.last_change[i] = Some(hal.now());
+        if let Some(s) = &mut self.sch {
+            s.on_compare(hal, slot);
         }
     }
 
@@ -285,12 +260,12 @@ impl<H: Hal> Firmware<H> for StubFirmware {
         let now = hal.now();
         let settle = (self.cfg.settle_us * 1e-6 * hal.tick_hz() as f64) as u32;
         for (b, &out) in self.rb.iter().enumerate() {
-            let i = out.0 as usize;
-            if self.last_change[i].is_some_and(|lc| now.since(lc) < settle) {
+            let (on, changed) = self.sch.as_ref().and_then(|s| s.state(out)).unwrap_or((false, None));
+            if changed.is_some_and(|lc| now.since(lc) < settle) {
                 continue;
             }
             let read = (bits >> b) & 1 == 1;
-            if read != self.on[i] {
+            if read != on {
                 self.mismatch[b] = self.mismatch[b].saturating_add(1);
             } else {
                 self.mismatch[b] = 0;

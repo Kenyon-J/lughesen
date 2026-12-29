@@ -2,6 +2,9 @@
 //! Design and the measurements behind it: docs/firmware/2026-12-29-crank-decoder-design.md.
 use lughesen_hal::Ticks;
 
+/// Most tooth positions on a wheel.
+pub const MAX_TEETH: usize = 128;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CamConfig {
     /// Engine-cycle angle of the cam pulse's active edge.
@@ -28,7 +31,7 @@ pub struct DecoderConfig {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConfigError {
-    /// Fewer than four real teeth, or no gap.
+    /// Fewer than four real teeth, no gap, or more than `MAX_TEETH`.
     Wheel,
     /// An angle or a tolerance is not a number, or the tolerance is outside 0..180.
     Angle,
@@ -109,19 +112,25 @@ pub struct Decoder {
     cam_edges_ago: Option<u16>,
     revs_since_cam: u8,
     counters: Counters,
+    /// When each tooth last passed, and how many edges in a row have been filed.
+    stamps: [Ticks; MAX_TEETH],
+    filed: u16,
+    /// One revolution ago: when the current tooth passed, and the one before it.
+    here: Ticks,
+    before: Ticks,
 }
 
 fn bump(n: &mut u16) { *n = n.saturating_add(1); }
 
 /// Fold into 0..`m`. `core` has no float remainder that is always positive.
-fn wrap(a: f32, m: f32) -> f32 {
+pub(crate) fn wrap(a: f32, m: f32) -> f32 {
     let r = a % m;
     if r < 0.0 { r + m } else { r }
 }
 
 impl Decoder {
     pub fn new(cfg: DecoderConfig) -> Result<Self, ConfigError> {
-        if cfg.missing == 0 || cfg.teeth > 1000 || cfg.missing >= cfg.teeth || cfg.teeth - cfg.missing < 4 {
+        if cfg.missing == 0 || cfg.teeth as usize > MAX_TEETH || cfg.missing >= cfg.teeth || cfg.teeth - cfg.missing < 4 {
             return Err(ConfigError::Wheel);
         }
         let cam_ok = cfg.cam.is_none_or(|c| c.angle_deg.is_finite() && c.tol_deg > 0.0 && c.tol_deg < 180.0);
@@ -132,7 +141,8 @@ impl Decoder {
             return Err(ConfigError::Limits);
         }
         Ok(Decoder { pitch: 360.0 / cfg.teeth as f32, real: cfg.teeth - cfg.missing, last: None, hist: [0; 3], period: 0,
-            gaps: 0, hold: Hold::None, tooth: 0, rev: None, cam_edges_ago: None, revs_since_cam: 0, counters: Counters::default(), cfg })
+            gaps: 0, hold: Hold::None, tooth: 0, rev: None, cam_edges_ago: None, revs_since_cam: 0, counters: Counters::default(),
+            stamps: [Ticks(0); MAX_TEETH], filed: 0, here: Ticks(0), before: Ticks(0), cfg })
     }
 
     /// The middle of the last three intervals is a gap: B² > g·A·C.
@@ -179,6 +189,7 @@ impl Decoder {
             self.rev = self.rev.map(|r| r ^ 1);
             self.revs_since_cam = self.revs_since_cam.saturating_add(1);
         }
+        self.file(at);
         self.judge(expected);
         match (gap, self.tooth == 1) {
             (false, false) => Event::None,
@@ -231,6 +242,13 @@ impl Decoder {
         self.hold = self.hold_after_gap();
         self.tooth = 1;
         self.rev = None;
+        if let Some(l) = self.last {
+            let first = Ticks(l.0.wrapping_sub(self.hist[2]));
+            self.stamps[self.real as usize - 1] = Ticks(first.0.wrapping_sub(self.hist[1]));
+            self.stamps[0] = first;
+            self.stamps[1] = l;
+            self.filed = 3;
+        }
         self.revs_since_cam = 0;
         // a cam pulse seen while searching lies between edges 1-n and 2-n, counted from the first tooth after the gap
         let Some(n) = self.cam_edges_ago.take().map(i32::from) else { return };
@@ -252,6 +270,7 @@ impl Decoder {
         let was = self.synced();
         self.gaps = 0;
         self.tooth = 0;
+        self.filed = 0;
         self.rev = None;
         self.cam_edges_ago = None;
         if !was {
@@ -309,6 +328,77 @@ impl Decoder {
             Some(l) if now.since(l) >= self.cfg.stall_ticks && now.is_ahead_of(l) => self.stop(),
             _ => Event::None,
         }
+    }
+
+    fn file(&mut self, at: Ticks) {
+        let slot = &mut self.stamps[self.tooth as usize];
+        self.before = self.here;
+        self.here = core::mem::replace(slot, at);
+        self.filed = self.filed.saturating_add(1);
+    }
+
+    /// Ticks from the last tooth (`window().at`) until the crank has turned `deg` further, 0..360. Taken from the
+    /// previous revolution, scaled to the present speed.
+    pub fn ticks_to(&self, deg: f32) -> u32 {
+        let deg = deg.clamp(0.0, 360.0);
+        self.from_last_revolution(deg).unwrap_or((deg * self.ticks_per_deg() + 0.5) as u32)
+    }
+
+    fn from_last_revolution(&self, deg: f32) -> Option<u32> {
+        // the revolution's `real` teeth, the current tooth and the one before it, one revolution ago
+        if self.filed < self.real + 2 {
+            return None;
+        }
+        let last = self.last?;
+        let scale = self.hist[2] as f32 / self.here.since(self.before) as f32;
+        if !(0.25..=4.0).contains(&scale) {
+            return None;
+        }
+        let mut x = self.tooth as f32 + deg / self.pitch;
+        let turned = x >= self.cfg.teeth as f32;
+        if turned {
+            x -= self.cfg.teeth as f32;
+        }
+        // the edge at or before the target, counted from the current tooth
+        let real = self.real as usize;
+        let a = (x as usize).min(real - 1);
+        if turned && a >= self.tooth as usize {
+            return Some((last.since(self.here) as f32 * scale + 0.5) as u32);
+        }
+        let k = (a + real - self.tooth as usize) % real;
+        // tooth pitches from edge k to the next, and the ticks they took
+        let slots = |k: usize| if (self.tooth as usize + k) % real == real - 1 { (self.cfg.missing + 1) as f32 } else { 1.0 };
+        let old = |k: usize| match k {
+            0 => self.here,
+            k if k >= real => last,
+            k => self.stamps[(self.tooth as usize + k) % real],
+        };
+        let (t0, h) = (old(k), slots(k));
+        let dt = old(k + 1).since(t0) as f32;
+        let (hp, dp) = if k == 0 { (slots(real - 1), t0.since(self.before) as f32) } else { (slots(k - 1), t0.since(old(k - 1)) as f32) };
+        let (hn, dn) = if k + 1 < real { (slots(k + 1), old(k + 2).since(old(k + 1)) as f32) } else { (h, dt) };
+        // cubic through both edges, its slopes from the neighbouring intervals: speed changes inside a tooth, and much
+        // more so inside the gap
+        let (s, sp, sn) = (dt / h, dp / hp, dn / hn);
+        let m0 = (sp * h + s * hp) / (h + hp) * h;
+        let m1 = (s * hn + sn * h) / (h + hn) * h;
+        let u = (x - a as f32) / h;
+        let part = u * (m0 + u * (3.0 * dt - 2.0 * m0 - m1 + u * (m0 + m1 - 2.0 * dt)));
+        let took = t0.since(self.here) as f32 + part;
+        Some((took * self.speed_factor(deg, took, scale) + 0.5) as u32)
+    }
+
+    /// How much longer a stretch of `deg` takes now than the `took` ticks of one revolution ago. Compression and friction
+    /// take about the same energy each time, so the difference of the squared speeds carries over, not their ratio.
+    fn speed_factor(&self, deg: f32, took: f32, scale: f32) -> f32 {
+        // speeds relative to the last interval one revolution ago; `scale` is that interval's time now against then
+        let slots = if self.tooth == 0 { (self.cfg.missing + 1) as f32 } else { 1.0 };
+        let mean = deg / took * (self.here.since(self.before) as f32 / (slots * self.pitch));
+        let now = 1.0 / scale;
+        let v2 = mean * mean + now * now - 1.0;
+        let by_energy = mean / libm::sqrtf(v2);
+        // about to stall by that reckoning, or far from the plain ratio: use the ratio
+        if took > 0.0 && v2 > 0.0 && by_energy > scale / 2.0 && by_energy < scale * 2.0 { by_energy } else { scale }
     }
 
     fn ticks_per_deg(&self) -> f32 { self.period as f32 / self.pitch }

@@ -394,6 +394,8 @@ pub struct StubOverrides {
     pub advance_deg: Option<f64>,
     pub inj_us: Option<f64>,
     pub dwell_us: Option<f64>,
+    /// Command-to-coil delay the firmware compensates.
+    pub ign_delay_us: Option<f64>,
     /// Shift the stub's idea of the wheel and cam against the engine (a wrong trigger offset).
     pub rev0_offset_deg: Option<f64>,
     /// Decode the falling crank edge (a VR conditioner's zero crossing).
@@ -410,6 +412,7 @@ impl StubOverrides {
         if let Some(v) = self.advance_deg { c.advance_deg = v; }
         if let Some(v) = self.inj_us { c.inj_us = v; }
         if let Some(v) = self.dwell_us { c.dwell_us = v; }
+        if let Some(v) = self.ign_delay_us { c.ign_delay_us = v; }
         if let Some(v) = self.rev0_offset_deg { c.rev0_tooth_deg += v; c.cam_deg += v; }
         if let Some(v) = self.crank_falling { c.crank_falling = v; }
         if let Some(v) = self.crank_delay_us { c.crank_delay_us = v; }

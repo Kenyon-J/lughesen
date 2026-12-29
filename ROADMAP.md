@@ -42,8 +42,9 @@ Status keys: `planned`, `in progress`, `done`. Each item names the hardware func
 | Crank/cam decoding, missing-tooth wheels with one cam pulse (`crates/core`, design in `docs/firmware`): syncs through cranking ripple on every bench engine and gap position, Hall or VR (zero-crossing edge, constant delay removed); withholds the position whenever the tooth count is in doubt | trigger inputs, master timer | done on the bench |
 | Crank/cam decoding, multi-tooth patterns (LS 24x, Mazda NB) | the decoder above | planned |
 | VR: tolerate losing the second tooth after the gap. While cranking, a large pulse after the gap (over about 2.1x the others on the bench) makes the conditioner drop the next tooth, and the decoder may then not sync (it never reports a wrong angle). Measure a real sensor first | the decoder above, a sensor measurement | planned |
-| Predict spark and injection times through cranking ripple (the bench fixture, which extrapolates from one tooth, puts seven sparks more than 0.5° out during a BOB start) | the decoder above | planned |
-| Injection and ignition scheduling (sequential, wasted spark, batch fallback) | Model A timers, driver outputs | planned |
+| Sequential injection and ignition scheduling (`crates/core`, design in `docs/firmware`): times predicted from the previous revolution, dwell by time, constant command-to-coil delay removed, all outputs served from six compare slots, no output left on when sync is lost | Model A timers, driver outputs | done on the bench |
+| Wasted spark and batch injection while only the crank position is known | the scheduler above | planned |
+| Dwell by battery voltage (the bench's coil overheats at its strongest corner with a fixed dwell) | supply measurement, tables | planned |
 | Fuel and ignition tables (speed-density, alpha-N, blended) | sensors | planned |
 | Sensor acquisition: analog inputs (sample time per channel per the hardware report), temperature curves, sensor-supply ratiometric correction, MAP sampled at a fixed crank angle (essential on ITBs: runner pressure swings ~36 kPa per cycle at part load), range checks reported as `Note::SensorFault` | ADC | planned |
 | Safety gating: watchdog servicing, output enable, limp modes, fail-safe defaults | watchdog, output-enable chain | planned |
@@ -116,6 +117,7 @@ Status keys: `planned`, `in progress`, `done`. Each item names the hardware func
 ## Changelog
 
 - 2026-12-29: firmware core started (`crates/core`): missing-tooth crank and cam decoder; the bench runs on it.
+- 2026-12-29: spark and injection scheduler; every bench engine starts from rest with its sparks on angle.
 - 2026-12-29: virtual engine bench (`crates/sim`): engine, triggers, fuel, ignition, throttle, sensors, knock, wideband.
 - 2026-11-28: board description crate generated from the pin allocation (hardware rev E); output polarity item.
 - 2026-10-11: added bench tests for sensitive inputs (ground-noise and crosstalk checks from the router scorecard work).

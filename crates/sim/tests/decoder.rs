@@ -1,4 +1,4 @@
-//! The firmware core's crank decoder on the simulated engines, cranked from rest by the starter.
+//! The firmware core's crank decoder and scheduler on the simulated engines, cranked from rest by the starter.
 use lughesen_board::Level;
 use lughesen_hal::{Firmware, InputId, Slot, SpiDev, Ticks};
 use lughesen_sim::{boardfile::Board, config::RunConfig, hal_sim::SimHal, model::PlantInfo, runner::{run_one_with, RunSummary},
@@ -18,7 +18,7 @@ struct Seen {
     positioned: u32,
     losses: u16,
     cam_misplaced: u16,
-    rpm: f32,
+    peak_rpm: f32,
 }
 
 /// The stub, watched.
@@ -36,7 +36,7 @@ impl Firmware<SimHal> for Watch {
                 self.seen.edges_to_phase.get_or_insert(self.seen.edges);
             }
             (self.seen.losses, self.seen.cam_misplaced) = (d.counters().sync_losses, d.counters().cam_misplaced);
-            self.seen.rpm = d.rpm(100_000_000);
+            self.seen.peak_rpm = self.seen.peak_rpm.max(d.rpm(100_000_000));
         }
     }
     fn on_compare(&mut self, h: &mut SimHal, s: Slot) { self.fw.on_compare(h, s) }
@@ -74,18 +74,30 @@ fn position_ok(s: &RunSummary) -> Result<(), String> {
     if c.passed { Ok(()) } else { Err(format!("{} wrong positions, first {:?}", c.violations, c.detail)) }
 }
 
+/// Everything the scheduler is responsible for.
+fn timing_ok(s: &RunSummary) -> Result<(), String> {
+    let bad: Vec<String> = s.checks.iter().filter(|c| !c.passed && ["spark_angle", "ignition_dwell", "scheduling", "injector_pulse"].contains(&c.name))
+        .map(|c| format!("{} x{} first {:?}", c.name, c.violations, c.detail)).collect();
+    if bad.is_empty() { Ok(()) } else { Err(bad.join("; ")) }
+}
+
 /// Crank every engine and gap position on one wheel; returns the failures and the most revolutions to phase.
 fn crank_all(teeth: u32, missing: u32, top: &str, tail: &str) -> (Vec<String>, f64) {
     let jobs: Vec<(&str, u32)> = ["ford_bob", "gm_ls1", "mazda_bp4w"].into_iter().flat_map(|e| (0..360).step_by(15).map(move |f| (e, f))).collect();
     let r: Vec<(Option<String>, f64)> = jobs.par_iter().map(|&(e, first)| {
         // fuel off: the engine must keep cranking
         let x = wheel(teeth, missing, first as f64) + "ecu = \"none\"\n";
-        let (seen, s) = run(e, &x, &format!("duration = \"1.8s\"\n{top}"), &format!("{STARTER}{tail}"));
+        // a spark inside a wide gap has no tooth nearby to correct it: 1 degree there, 0.5 everywhere else
+        let gap = (missing + 1) as f64 * 360.0 / teeth as f64;
+        let spacing = match e { "ford_bob" => 120.0, "gm_ls1" => 90.0, _ => 180.0 };
+        let blind = gap > 25.0 && (0..4).any(|k| { let d = (first as f64 - (k as f64 * spacing - 10.0)).rem_euclid(360.0); d > 0.0 && d < gap });
+        let tol = if blind { "[checks]\nspark_tol_deg = 1.0\n" } else { "" };
+        let (seen, s) = run(e, &x, &format!("duration = \"1.8s\"\n{top}"), &format!("{STARTER}{tail}{tol}"));
         let revs = seen.edges_to_phase.map_or(f64::INFINITY, |n| n as f64 / (teeth - missing) as f64);
         let bad = if let Err(m) = position_ok(&s) { Some(m) }
             else if seen.losses > 0 || seen.cam_misplaced > 0 { Some(format!("{seen:?}")) }
             else if revs > 3.1 { Some(format!("phase after {revs:.2} revolutions")) }
-            else { None };
+            else { timing_ok(&s).err() };
         (bad.map(|b| format!("{teeth}-{missing} {e} first tooth {first}: {b}")), revs)
     }).collect();
     let worst = r.iter().map(|x| x.1).fold(0.0, f64::max);
@@ -152,11 +164,27 @@ fn vr_delay_compensation_holds_the_angle_at_speed() {
 }
 
 #[test]
-fn the_bob_starts_on_the_firmware_decoder() {
+fn every_engine_starts_with_its_sparks_on_time() {
+    let jobs: Vec<(&str, u32)> = ["ford_bob", "gm_ls1", "mazda_bp4w"].into_iter().flat_map(|e| (0..360).step_by(30).map(move |f| (e, f))).collect();
+    let bad: Vec<String> = jobs.par_iter().filter_map(|&(e, first)| {
+        // 5 ms fires all three from cranking and is far too rich once they run, so the speed surges: a hard case for timing
+        let prof = format!("{STARTER}[stub]\ninj_us = 5000.0\nadvance_deg = 10.0\n");
+        let (seen, s) = run(e, &wheel(36, 1, first as f64), "duration = \"2s\"", &prof);
+        let r = position_ok(&s).and_then(|_| timing_ok(&s));
+        let r = r.and_then(|_| if seen.losses == 0 && seen.peak_rpm > 600.0 { Ok(()) } else { Err(format!("{seen:?}")) });
+        r.err().map(|m| format!("{e} first tooth {first}: {m}"))
+    }).collect();
+    println!("{} of {} starts failed", bad.len(), jobs.len());
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+#[test]
+fn the_bob_starts_and_keeps_running_without_the_starter() {
     let prof = format!("{STARTER}[[profile]]\nat = \"2s\"\nstarter = false\nexpect_running = true\n[stub]\ninj_us = 5000.0\nadvance_deg = 10.0\n");
     let (seen, s) = run("ford_bob", "", "duration = \"4s\"", &prof);
     println!("{seen:?}; failed checks: {:?}", s.checks.iter().filter(|c| !c.passed).map(|c| (c.name, c.violations, &c.detail)).collect::<Vec<_>>());
     position_ok(&s).unwrap();
-    assert!(seen.losses == 0 && seen.rpm > 500.0, "{seen:?}");
+    timing_ok(&s).unwrap();
+    assert!(seen.losses == 0 && seen.peak_rpm > 600.0, "{seen:?}");
     assert!(s.checks.iter().find(|c| c.name == "stall").unwrap().passed);
 }
