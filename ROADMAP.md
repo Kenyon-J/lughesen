@@ -20,12 +20,30 @@ Status keys: `planned`, `in progress`, `done`. Each item names the hardware func
   the other flash bank, verified, then bank-swapped (old image kept as fallback). USB updates go through our bootloader
   (the ROM bootloader cannot kick the watchdog). Images are CRC-checked; any signature check must not lock owners out of
   installing their own builds (GPLv3 installation information): owner key enrolment or warn-only.
-- **Calibration storage:** edits in RAM, explicit "burn" to versioned, CRC-protected slots in a ring over reserved tune
-  sectors in both flash banks; a safe base map compiled in; a dated SD copy on every burn; learned values in battery-backed
+- **Structure:** facts flow up, requests flow down, one place decides. Four priorities (Edge, Angle, Control, Service);
+  features are removable and combine by arithmetic, so their order cannot matter; torque has a slow air path and a quick
+  spark path. Design, evidence and limits: `docs/firmware/2026-12-29-architecture-design.md`.
+- **Calibration storage:** edits in RAM, explicit "burn" to versioned, CRC-protected slots in two rings, one per flash bank
+  (a bank cannot be read while it is written, so a running engine burns only to the bank it is not running from). The
+  newest valid slot in either ring wins, so a bank swap moves nothing; an update never erases tune sectors, and firmware on
+  trial changes no stored tune. A safe base map compiled in; a dated SD copy on every burn; learned values in battery-backed
   RAM, flushed to flash at key-off. Layout described by a power-safe record, never hard-coded.
 - **Tuning interface:** TunerStudio / MegaSquirt serial protocol; the `.ini` is generated from the firmware's config
   struct so they cannot drift.
 - **Pin and timer configuration** is generated from the hardware pin allocation, never typed by hand.
+
+## Now: building the structure
+
+Steps from the architecture design. Each one leaves every bench test passing.
+
+| Step | Status |
+|---|---|
+| 1. Skeleton on the bench: one tooth in, one spark out, one trivial request, through every layer | in progress |
+| 2. The same on a dev board: spark jitter (target 2 us), longest run times (Angle 20 us; Control 300 us, 500 us with interruptions), flash CRC check of a torn slot | planned |
+| 3. Move the decoder, scheduler, sensors, tables and fuel film into it | planned |
+| 4. Idle as the first feature, then overrun cut. A draft of idle exists and is rewritten as a request | planned |
+| 5. Settings schema, tuning link and storage | planned |
+| 6. Throttle monitor, before any electronic throttle runs on an engine | planned |
 
 ## Tier 0 — optional interim (not part of this firmware)
 
@@ -50,7 +68,8 @@ Status keys: `planned`, `in progress`, `done`. Each item names the hardware func
 | Alpha-N and blended load; extra injections during a fast throttle opening; overrun fuel cut; per-cylinder trims | the tables above | planned |
 | Sensor acquisition: ratiometric to the measured sensor supply, thermistor tables, manifold pressure averaged over a firing interval, range checks with fallbacks, reported as `Note::SensorFault` (`crates/core`) | ADC | done on the bench |
 | ADC sample time per channel per the hardware report; manifold pressure at a fixed crank angle for individual throttles (runner pressure swings ~36 kPa per cycle at part load) | sensor acquisition | planned |
-| Safety gating: watchdog servicing, output enable, limp modes, fail-safe defaults | watchdog, output-enable chain | planned |
+| Safety gating: watchdog served only when every part reported in, in order; output enable; limp as a lower torque ceiling; fail-safe defaults | watchdog, output-enable chain | planned |
+| Shut-off path tested on every start, before the first spark; standing faults kept over a reset; limited resets per drive | the above, backup RAM | planned |
 | TunerStudio protocol + generated `.ini` | USB / serial | planned |
 | Calibration storage and burn (see decisions) | internal flash, backup RAM | planned |
 | Bootloader and A/B update (SD + USB) | flash banks, SD | planned |
@@ -61,12 +80,13 @@ Status keys: `planned`, `in progress`, `done`. Each item names the hardware func
 |---|---|---|
 | Onboard wideband (LSU 4.9 behind an L9780) heater and pump control, Ri temperature loop. Bench: heater off until the engine runs, V_eff ≤ 2 V until the pipe is past the dew point, then 8.5 V + 0.4 V/s to the operating point (Bosch TPI §1.6); end the condensation phase from an exhaust-heat model, not a fixed time (at idle a fixed 60 s fails once the pipe needs a quarter of its estimated spread more heat than typical); close the heater loop on the temperature read from Ri through the Bosch curve, not on Ri itself (Ri is too flat when hot for a fixed gain); set the heater on-time under the target by the L9780's measurement freeze (keep ITPT/CBT/ISPT short); clean current only once warm, STGINRC after it applies; read λ from the SPI FV conversion; STGRC also sets in rich-to-lean steps, so confirm it with RCIMP1 | L9780 on SPI, heater output | planned |
 | Closed-loop fuelling (per bank where available) | wideband (+ CAN widebands) | planned |
-| Idle control (via DBW) | DBW | planned |
+| Idle control (via DBW): torque reserve, so spark can add torque as well as remove it | DBW, the structure above | planned |
 | DBW position control: PID + feed-forward bias table | DBW H-bridge, dual TPS, dual pedal | planned |
 | DBW sensor disagreement response (TPS track vs track, pedal track vs track): throttle to limp within a bounded time; bench check to add with this item | DBW, dual TPS, dual pedal | planned |
 | DBW calibration: per-throttle-body defaults, auto-cal (end-stops, spring rest position), optional step-response auto-tune; **safety limits not tunable** (sensor disagreement, limp-home, max error cut-off) | DBW | planned |
 | DBW request-led transients: schedule wall-wetting enrichment with the throttle command, shape opening rate to what fuelling can follow, pre-set ignition for the new load, pre-empt boost | DBW | planned |
-| Knock detection (per bank): angle windows from about TDC (onset is ~0–10° ATDC; a window opening at 10° misses the ringing peak), band energy with a window function (Hann keeps valve-closing bursts out of the knock bins), per-cylinder background tracked from quiet cycles and **frozen or rate-limited while knocking** (on the bench, sustained knock teaches an adaptive background to stop reporting it). Bench: 100 % of ≥ 1 bar cycles at 3000 rpm and 97 % at 6000 rpm with < 1 % false reports; start the background from a calibrated quiet level (seeding it from the first windows fails under knock at start-up) | knock front ends | planned |
+| Knock response: a latest-allowed spark per cylinder, not a torque request | knock detection, the structure above | planned |
+| Knock detection (per bank), run just below the 1 kHz loop, due by the cylinder's next firing: angle windows from about TDC (onset is ~0–10° ATDC; a window opening at 10° misses the ringing peak), band energy with a window function (Hann keeps valve-closing bursts out of the knock bins), per-cylinder background tracked from quiet cycles and **frozen or rate-limited while knocking** (on the bench, sustained knock teaches an adaptive background to stop reporting it). Bench: 100 % of ≥ 1 bar cycles at 3000 rpm and 97 % at 6000 rpm with < 1 % false reports; start the background from a calibrated quiet level (seeding it from the first windows fails under knock at start-up) | knock front ends | planned |
 | Cold-crank tolerance: run through supply dips (ignore sensor-supply sag while cranking) | supply monitoring | planned |
 
 ## Tier 3 — diagnostics
@@ -133,3 +153,4 @@ Status keys: `planned`, `in progress`, `done`. Each item names the hardware func
   accessories, cold-crank, diagnostics).
 - 2026-12-29: sensors and fuel, spark and dwell tables; the bench engines start, idle and pull on them. Injection is timed by its end.
 - 2026-12-29: fuel film on the bench and its compensation in the firmware; the bench engines start from -20 °C.
+- 2026-12-29: architecture reviewed against published sources and accepted; tune storage becomes two rings, one per flash bank.
