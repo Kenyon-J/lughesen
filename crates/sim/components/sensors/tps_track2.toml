@@ -1,0 +1,8 @@
+kind = "linear"
+name = "ETB position track 2 (falling)"
+min = 0.0
+max = 90.0
+at_min_v = 4.5
+at_max_v = 0.5
+error_pct = { min = -1.0, typ = 0.0, max = 1.0 }
+source = "Bosch Motorsport ETB data sheet: redundant tracks rising / falling over 0-90°; 4.5-0.5 V span estimate"

@@ -1,0 +1,8 @@
+kind = "linear"
+name = "Accelerator pedal track 2 (half of track 1)"
+min = 0.0
+max = 100.0
+at_min_v = 0.4
+at_max_v = 2.1
+error_pct = { min = -1.0, typ = 0.0, max = 1.0 }
+source = "estimate: common dual-track pedal layout, track 2 at half of track 1"

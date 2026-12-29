@@ -1,0 +1,7 @@
+# Bosch NTC M12 class temperature sensor.
+kind = "ntc"
+name = "Bosch NTC M12 class"
+table = [[-40, 45300], [-20, 15500], [0, 5900], [20, 2500], [40, 1180], [60, 600], [80, 322], [100, 186], [130, 89]]
+tau_s = { min = 5.0, typ = 10.0, max = 20.0 }
+tol_pct = { min = -5.0, typ = 0.0, max = 5.0 }
+source = "estimate: built around the commonly quoted 2.5 kΩ at 20 °C and 322 Ω at 80 °C; replace with the data sheet table"

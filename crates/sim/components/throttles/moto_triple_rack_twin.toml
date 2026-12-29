@@ -1,0 +1,23 @@
+name = "Twin motorbike triple-throttle racks (Trophy 1215 class), one motor, mechanical link"
+r_ohm = { min = 1.40, typ = 1.57, max = 1.75 }
+l_mh = { min = 1.35, typ = 1.52, max = 1.70 }
+kt_nm_per_a = { min = 0.013, typ = 0.015, max = 0.017 }
+gear = { min = 15.0, typ = 15.0, max = 15.0 }
+j_kgm2 = { min = 1.0e-3, typ = 1.2e-3, max = 1.5e-3 }
+coulomb_nm = { min = 0.04, typ = 0.05, max = 0.07 }
+viscous_nm_s = { min = 0.001, typ = 0.002, max = 0.004 }
+limp_deg = { min = 4.0, typ = 5.0, max = 6.0 }
+preload_open_nm = { min = 0.15, typ = 0.20, max = 0.25 }
+preload_close_nm = { min = 0.08, typ = 0.12, max = 0.16 }
+k_open_nm_per_rad = { min = 0.08, typ = 0.10, max = 0.12 }
+k_close_nm_per_rad = { min = 0.20, typ = 0.25, max = 0.30 }
+closed_deg = 0.0
+max_deg = 85.0
+bore_mm = 46.0
+bores = 3
+bypass_mm2 = { min = 0.5, typ = 1.5, max = 3.0 }
+max_current_a = 8.0
+source = "R 1.572 ohm, L 1.523 mH: motorcycle ETB identification study (Ashok et al.). Bore class 44-46 mm. Gear, Kt, inertia (per rack, three plates), friction, springs, 5 degree limp angle, idle-screw bypass, link backlash and offset: estimates - replace with measurements of the actual racks."
+[linked]
+backlash_deg = { min = 0.2, typ = 0.5, max = 1.0 }
+offset_deg = { min = -0.5, typ = 0.0, max = 0.5 }

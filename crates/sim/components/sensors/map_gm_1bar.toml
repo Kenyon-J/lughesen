@@ -1,0 +1,9 @@
+kind = "linear"
+name = "GM 1-bar MAP class"
+min = 10.0
+max = 105.0
+at_min_v = 0.0
+at_max_v = 5.0
+tau_ms = { min = 0.5, typ = 1.0, max = 2.0 }
+error_pct = { min = -1.5, typ = 0.0, max = 1.5 }
+source = "estimate: published GM 1-bar calibrations disagree (see S2c-1 spec); 10-105 kPa over 0-5 V ratiometric"

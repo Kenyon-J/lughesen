@@ -1,0 +1,9 @@
+# GM coolant / intake air temperature thermistor (12146312 class, also the common aftermarket IAT/CLT sensor).
+kind = "ntc"
+name = "GM CLT/IAT NTC"
+table = [[-40, 100700], [-30, 52700], [-20, 28680], [-10, 16180], [0, 9420], [10, 5670], [20, 3520], [25, 2796],
+  [30, 2238], [40, 1459], [50, 973], [60, 667], [70, 467], [80, 332], [90, 241], [100, 177], [110, 132], [120, 100],
+  [130, 77], [140, 60], [150, 47]]
+tau_s = { min = 5.0, typ = 10.0, max = 20.0 }
+tol_pct = { min = -3.0, typ = 0.0, max = 3.0 }
+source = "table: GM Helm service manual as quoted on LS1Tech (-40 °C 100.7 kΩ ... 150 °C 47 Ω); tau and tolerance estimate"

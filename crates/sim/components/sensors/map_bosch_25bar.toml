@@ -1,0 +1,9 @@
+kind = "linear"
+name = "Bosch 2.5-bar TMAP class (pressure)"
+min = 20.0
+max = 250.0
+at_min_v = 0.4
+at_max_v = 4.65
+tau_ms = { min = 0.5, typ = 1.0, max = 2.0 }
+error_pct = { min = -1.5, typ = 0.0, max = 1.5 }
+source = "estimate: typical Bosch TMAP range 20-250 kPa over 0.4-4.65 V; replace with the data sheet"

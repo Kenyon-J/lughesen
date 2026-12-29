@@ -4,7 +4,8 @@ Living document, updated as decisions are made. Firmware: Rust / Embassy on the 
 used for learnings only — no ported code). This file belongs in the public firmware repo: describe functions, not
 hardware design details beyond what the generated pin/timer config needs.
 
-"The bench" below is a simulated engine and board that the firmware core is tested against; it is not in this repo.
+"The bench" below is the virtual engine bench in `crates/sim`: a simulated engine and board that the firmware core is
+tested against.
 
 Status keys: `planned`, `in progress`, `done`. Each item names the hardware function it depends on.
 
@@ -85,6 +86,12 @@ Status keys: `planned`, `in progress`, `done`. Each item names the hardware func
 | Tach output with any pulses-per-revolution | tach output | planned |
 | Power-steering / A/C idle-up inputs | digital inputs | planned |
 
+## Bench for other boards
+
+| Item | Depends on | Status |
+|---|---|---|
+| Accept other pinouts: board description chosen per board instead of the one generated for Lughesen, so anyone can check a design against the firmware before building it | firmware core | planned |
+
 ## Tier 5 — accessory support (CAN modules)
 
 | Item | Status |
@@ -105,6 +112,7 @@ Status keys: `planned`, `in progress`, `done`. Each item names the hardware func
 
 ## Changelog
 
+- 2026-12-29: virtual engine bench (`crates/sim`): engine, triggers, fuel, ignition, throttle, sensors, knock, wideband.
 - 2026-11-28: board description crate generated from the pin allocation (hardware rev E); output polarity item.
 - 2026-10-11: added bench tests for sensitive inputs (ground-noise and crosstalk checks from the router scorecard work).
 

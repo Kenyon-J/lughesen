@@ -1,0 +1,19 @@
+# Ford 2.9 BOB on the stub firmware through the idealised board: speed-hold 3000 rpm, WOT.
+duration = "2s"
+seed = 1
+board = "../boards/generic.toml"
+record_events = false
+
+[engine]
+file = "../engines/ford_bob.toml"
+pressure_cycles = [40]
+
+[stub]
+inj_us = 11000.0
+advance_deg = 20.0
+
+[[profile]]
+at = "0s"
+throttle_deg = 83.0
+load = { mode = "speed_hold", rpm = 3000.0 }
+expect_running = true

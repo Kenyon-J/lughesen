@@ -1,0 +1,11 @@
+name = "EV14-class high-impedance 440 cc/min"
+flow_ccmin = { min = 431.2, typ = 440.0, max = 448.8 }
+ref_bar = 3.0
+dead_ms = [[6.0, 3.2], [8.0, 1.95], [10.0, 1.25], [12.0, 0.85], [14.0, 0.54], [16.0, 0.40]]
+dead_scale = { min = 0.9, typ = 1.0, max = 1.1 }
+dead_ms_per_bar = 0.03
+linear_min_ms = 0.8
+small_scatter = 0.05
+r_ohm = { min = 11.4, typ = 12.0, max = 12.6 }
+l_mh = { min = 6.0, typ = 8.0, max = 10.0 }
+source = "Flow at 3 bar and sqrt(dP) scaling: Bosch Motorsport EV14 basic information. Dead-time table: estimate from Ford Racing EV14 550 cc data (14 V 0.538 ms, 12 V 0.846 ms) and the published curve shape. Inductance, spreads and small-pulse limits: estimates."

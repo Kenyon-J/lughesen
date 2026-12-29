@@ -1,0 +1,179 @@
+# Idealised board: zero delays, exact readback. Lets anyone test firmware logic without a real board's data.
+# Schema: docs/bench/2026-11-28-sim-framework-design.md section 6. Every number is a corner triple.
+[meta]
+name = "generic"
+revision = "ideal"
+schema = 1
+
+[gate]
+output_enable = "OUT_ENABLE"
+watchdog_kick = "WDT_KICK"
+watchdog_min = { min = "1ms", typ = "1ms", max = "1ms" }
+watchdog_max = { min = "100ms", typ = "100ms", max = "100ms" }
+enable_delay = { min = "0ns", typ = "0ns", max = "0ns" }
+disable_delay = { min = "0ns", typ = "0ns", max = "0ns" }
+
+[[output]]
+nets = ["INJ1_CMD", "INJ2_CMD", "INJ3_CMD", "INJ4_CMD", "INJ5_CMD", "INJ6_CMD", "INJ7_CMD", "INJ8_CMD"]
+kind = "injector"
+gated = true
+reset_level = "low"
+delay_on = { min = "0ns", typ = "0ns", max = "0ns" }
+delay_off = { min = "0ns", typ = "0ns", max = "0ns" }
+
+[[output]]
+nets = ["IGN1_CMD", "IGN2_CMD", "IGN3_CMD", "IGN4_CMD", "IGN5_CMD", "IGN6_CMD", "IGN7_CMD", "IGN8_CMD"]
+kind = "ignition"
+gated = true
+reset_level = "low"
+delay_on = { min = "0ns", typ = "0ns", max = "0ns" }
+delay_off = { min = "0ns", typ = "0ns", max = "0ns" }
+
+[[output]]
+nets = ["LS1_IDLE", "LS2_BOOST", "LS3_VVT1", "LS4_VVT2", "LS5_TACH", "LS6_FAN", "LS7_FUEL_PUMP", "LS8_CEL", "LS9_AUX", "LS10_AUX"]
+kind = "aux_low_side"
+gated = true
+reset_level = "low"
+delay_on = { min = "0ns", typ = "0ns", max = "0ns" }
+delay_off = { min = "0ns", typ = "0ns", max = "0ns" }
+
+[[output]]
+nets = ["HS1_EN", "HS2_EN"]
+kind = "high_side"
+gated = true
+reset_level = "low"
+delay_on = { min = "0ns", typ = "0ns", max = "0ns" }
+delay_off = { min = "0ns", typ = "0ns", max = "0ns" }
+
+[[output]]
+nets = ["OUT_ENABLE", "WDT_KICK", "DBW_INA", "DBW_INB", "DBW_PWM"]
+kind = "logic"
+gated = false
+reset_level = "low"
+delay_on = { min = "0ns", typ = "0ns", max = "0ns" }
+delay_off = { min = "0ns", typ = "0ns", max = "0ns" }
+
+[[input.trigger]]
+nets = ["TRIG_CRANK", "TRIG_CAM1"]
+kind = "hall"
+delay = { min = "0ns", typ = "0ns", max = "0ns" }
+
+[hbridge]
+# ideal integrated H-bridge: no on-resistance, no current limit
+in_a = "DBW_INA"
+in_b = "DBW_INB"
+pwm = "DBW_PWM"
+r_on_mohm = { min = 0.0, typ = 0.0, max = 0.0 }
+
+[readback]
+# bit 0 first
+order = ["INJ1_CMD", "INJ2_CMD", "INJ3_CMD", "INJ4_CMD", "INJ5_CMD", "INJ6_CMD", "INJ7_CMD", "INJ8_CMD", "IGN1_CMD", "IGN2_CMD", "IGN3_CMD", "IGN4_CMD", "IGN5_CMD", "IGN6_CMD", "IGN7_CMD", "IGN8_CMD", "LS1_IDLE", "LS2_BOOST", "LS3_VVT1", "LS4_VVT2", "LS5_TACH", "LS6_FAN", "LS7_FUEL_PUMP", "LS8_CEL", "LS9_AUX", "LS10_AUX", "HS1_EN", "HS2_EN"]
+duration = { min = "10us", typ = "10us", max = "10us" }
+settle = { min = "50us", typ = "50us", max = "50us" }
+
+# Analog front ends: textbook values (estimates), the same for every board of this class until S3 fills in a real
+# board's numbers. Sensor inputs: 1 kΩ series protection, 100 nF at the pin (τ ≈ 0.1 ms), 1:1.68 divider so a 0-5 V
+# sensor fits the 3.3 V ADC; temperature inputs add a 2.49 kΩ pull-up to the sensor supply.
+[adc]
+vref = { min = 3.284, typ = 3.3, max = 3.316 }
+
+[sensor_supply]
+nominal = { min = 4.9, typ = 5.0, max = 5.1 }
+
+[[input.analog]]
+nets = ["AN1", "AN4", "AN5", "AN6", "AN7", "AN8", "AN9", "AN10", "AN11", "AN12", "AN13", "AN14", "AN15", "AN16"]
+r_series_ohm = { min = 990.0, typ = 1000.0, max = 1010.0 }
+r_shunt_ohm = { min = 1960.0, typ = 1980.0, max = 2000.0 }
+c_filter_nf = { min = 90.0, typ = 100.0, max = 110.0 }
+noise_mv_rms = { min = 0.5, typ = 1.0, max = 2.0 }
+offset_mv = { min = -2.0, typ = 0.0, max = 2.0 }
+scan_period_us = 10.0
+source = "estimate: textbook sensor input"
+
+[[input.analog]]
+nets = ["AN2", "AN3"]
+pull_up_ohm = { min = 2465.0, typ = 2490.0, max = 2515.0 }
+pull_up_to = "5v"
+r_series_ohm = { min = 990.0, typ = 1000.0, max = 1010.0 }
+r_shunt_ohm = { min = 1960.0, typ = 1980.0, max = 2000.0 }
+c_filter_nf = { min = 90.0, typ = 100.0, max = 110.0 }
+noise_mv_rms = { min = 0.5, typ = 1.0, max = 2.0 }
+offset_mv = { min = -2.0, typ = 0.0, max = 2.0 }
+scan_period_us = 100.0
+source = "estimate: textbook thermistor input, 2.49 kΩ bias"
+
+[[input.analog]]
+nets = ["VBATT_SNS"]
+r_series_ohm = { min = 55440.0, typ = 56000.0, max = 56560.0 }
+r_shunt_ohm = { min = 9900.0, typ = 10000.0, max = 10100.0 }
+c_filter_nf = { min = 90.0, typ = 100.0, max = 110.0 }
+noise_mv_rms = { min = 0.5, typ = 1.0, max = 2.0 }
+offset_mv = { min = -2.0, typ = 0.0, max = 2.0 }
+scan_period_us = 100.0
+source = "estimate: 56k/10k battery divider"
+
+[[input.analog]]
+nets = ["SENS5V_SNS"]
+r_series_ohm = { min = 9900.0, typ = 10000.0, max = 10100.0 }
+r_shunt_ohm = { min = 9900.0, typ = 10000.0, max = 10100.0 }
+c_filter_nf = { min = 90.0, typ = 100.0, max = 110.0 }
+noise_mv_rms = { min = 0.5, typ = 1.0, max = 2.0 }
+offset_mv = { min = -2.0, typ = 0.0, max = 2.0 }
+scan_period_us = 100.0
+source = "estimate: 10k/10k sensor supply sense"
+
+# Knock: piezo into an inverting MCP6002-class stage biased at Vref/2 (textbook values, estimates).
+[[input.knock]]
+nets = ["KNOCK1", "KNOCK2"]
+c_couple_nf = { min = 90.0, typ = 100.0, max = 110.0 }
+r_bias_ohm = { min = 99000.0, typ = 100000.0, max = 101000.0 }
+r_in_ohm = { min = 9900.0, typ = 10000.0, max = 10100.0 }
+r_f_ohm = { min = 9900.0, typ = 10000.0, max = 10100.0 }
+c_f_nf = { min = 0.95, typ = 1.0, max = 1.05 }
+gbw_hz = { min = 700000.0, typ = 1000000.0, max = 1300000.0 }
+slew_v_per_us = { min = 0.4, typ = 0.6, max = 0.8 }
+swing_v = { min = 0.015, typ = 0.025, max = 0.035 }
+r_out_ohm = { min = 99.0, typ = 100.0, max = 101.0 }
+c_out_nf = { min = 0.9, typ = 1.0, max = 1.1 }
+noise_mv_rms = { min = 0.5, typ = 1.0, max = 2.0 }
+offset_mv = { min = -2.0, typ = 0.0, max = 2.0 }
+source = "estimate: textbook inverting stage, gain 1, 15.9 kHz low-pass; op-amp limits from the Microchip MCP6002 data sheet (1 MHz GBW, 0.6 V/us, rail-to-rail output within 25 mV)"
+
+# Wideband: ST L9780 driving a Bosch LSU 4.9 (spec §6). Data-sheet application values (DocID026356 Rev 3), textbook
+# ones (estimates) where the data sheet gives none. Resolved only when a run configures a wideband sensor.
+[wideband]
+cs = "WB_CS"
+heater = "WB_HTR"
+fvout = "WB_LAMBDA"
+# VCCS resistors: "sensor B" network, Rout 61.9 Ω, Rtg 0 (Figure 13); the TAG resistor belongs to the sensor.
+rout_ohm = { min = 61.9, typ = 61.9, max = 61.9 }
+rtg_ohm = { min = 0.0, typ = 0.0, max = 0.0 }
+# Analog supply 4.9-5.1 V (§2.1 table 3); REF2 0.498-0.502 VCCA (table 11).
+vcca = { min = 4.9, typ = 5.0, max = 5.1 }
+ref2_ratio = { min = 0.498, typ = 0.5, max = 0.502 }
+# FV filter: CFV 4.7 µF (table 19) with the internal RFV 3.75-6.25 kΩ, typ 5 kΩ (table 11, §4.8).
+cfv_uf = { min = 4.7, typ = 4.7, max = 4.7 }
+rfv_ohm = { min = 3750.0, typ = 5000.0, max = 6250.0 }
+# Impedance test: RRCT1 442 Ω; RCT2 divider RRCT22 / (RRCT21 + RRCT22) = 11 / (45.3 + 11) (table 19).
+ri_test_ohm = { min = 442.0, typ = 442.0, max = 442.0 }
+rct2_div = { min = 0.195382, typ = 0.195382, max = 0.195382 }
+# Oscillator 3.8-4.2 MHz (table 15).
+fosc_mhz = { min = 3.8, typ = 4.0, max = 4.2 }
+# Heater FET on-resistance: estimate (textbook logic-level NMOS).
+rds_on_mohm = { min = 20.0, typ = 30.0, max = 50.0 }
+# HD to drain resistor: RHD 2 kΩ typ, 7.5 kΩ max (table 19).
+rhd_ohm = { min = 2000.0, typ = 2000.0, max = 7500.0 }
+# Pump loop time constant, set by the compensation network: estimate.
+loop_tau_ms = { min = 2.0, typ = 5.0, max = 10.0 }
+# Silicon version (table 7).
+ver = 3
+# Heater PWM on PW: Bosch TPI §1.5 recommends at least 100 Hz; the L9780 takes up to 600 Hz (table 16).
+heater_pwm_hz = { min = 100.0, typ = 100.0, max = 100.0 }
+# FVOUT to the ADC: RFVOUT 7.5 kΩ, CFVOUT 10 nF (table 19 application values).
+rfvout_ohm = { min = 7500.0, typ = 7500.0, max = 7500.0 }
+cfvout_nf = { min = 10.0, typ = 10.0, max = 10.0 }
+# ADC noise and offset on that channel: estimate, as the other analog inputs.
+fvout_noise_mv_rms = { min = 0.5, typ = 1.0, max = 2.0 }
+fvout_offset_mv = { min = -2.0, typ = 0.0, max = 2.0 }
+fvout_scan_period_us = 10.0
+source = "ST L9780 DocID026356 Rev 3 application values; rds_on, loop_tau and the FVOUT ADC noise/offset estimates"

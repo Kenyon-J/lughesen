@@ -1,0 +1,9 @@
+# Generic crank VR sensor on a steel trigger wheel, into a MAX9926-class conditioner (adaptive threshold mode).
+name = "generic VR crank sensor + MAX9926-class conditioner"
+k_mv_per_rpm = { min = 1.0, typ = 2.5, max = 5.0 }
+gap_gain = { min = 1.5, typ = 2.0, max = 2.5 }
+tau_us = { min = 15.0, typ = 30.0, max = 60.0 }
+min_thresh_mv = { min = 4.0, typ = 15.0, max = 30.0 }
+peak_frac = 0.33
+watchdog_ms = { min = 45.0, typ = 85.0, max = 140.0 }
+source = "conditioner: MAX9924-MAX9927 data sheet (adaptive threshold 33 % of the previous peak, minimum threshold 4-30 mV typ 15, watchdog 45-140 ms typ 85); sensor amplitude per rpm, gap gain and phase time constant are estimates"

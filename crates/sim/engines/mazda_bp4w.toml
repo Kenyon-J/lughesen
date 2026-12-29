@@ -1,0 +1,104 @@
+[meta]
+name = "Mazda BP-4W 1.8 (MX-5 NB1)"
+notes = "Reference engine. Factory NB 4-tooth crank and 3-window cam."
+
+[geometry]
+bore_mm = 83.0
+stroke_mm = 85.0
+rod_mm = 133.0
+compression = 9.5
+cylinders = 4
+firing_order = [1, 3, 4, 2]
+idle_rpm = 850.0
+max_rpm = 7000.0
+
+[valves]
+ivo_btdc = 5.0
+ivc_abdc = 51.0
+evo_bbdc = 50.0
+evc_atdc = 6.0
+intake_d_mm = 33.0
+exhaust_d_mm = 28.0
+intake_lift_mm = 8.0
+exhaust_lift_mm = 8.0
+intake_valves = 2
+exhaust_valves = 2
+
+[air]
+manifold_l = 2.5
+temperature_k = 310.0
+throttle_bore_mm = 55.0
+throttle_closed_deg = 7.0
+throttle_cd = 0.8
+leak_mm2 = 6.0
+ve = [[500.0, 0.693], [2000.0, 0.835], [3500.0, 0.897], [5000.0, 0.947], [5500.0, 0.967], [6500.0, 0.949], [7500.0, 0.815]]
+
+[combustion]
+ignition_delay_ms = 0.35
+burn_deg_base = 42.0
+burn_deg_per_krpm = 1.0
+combustion_efficiency = 0.965
+cov_load = 0.02
+cov_idle = 0.05
+wiebe_a = 5.0
+wiebe_m = 2.0
+gamma = 1.3
+knock_tau_scale = 2.0
+knock_tau_rpm_exp = 1.8
+
+[friction]
+a_bar = 0.5
+b_bar_per_mps = 0.08
+c_bar_per_mps2 = 0.0015
+
+[inertia]
+kg_m2 = 0.10
+
+[injectors]
+flow_ccmin = 265.0
+
+[starter]
+torque_nm = 90.0
+no_load_rpm = 450.0
+cutout_rpm = 600.0
+
+[trigger]
+crank = { kind = "mazda_nb_crank" }
+cam = { kind = "mazda_nb_cam" }
+
+[published]
+power_kw = 103.0
+power_rpm = 6500.0
+torque_nm = 162.0
+torque_rpm = 5500.0
+
+[sources]
+"residual.model" = "estimate: ideal-cycle physical form of the Fox/Cheng/Heywood residual model (Cavina et al., as written out by Maldonado & Kaul, Int. J. Engine Research 23(2), 2022, eqs. 2-8), NOT the SAE 931025 regression (its constants were not available) and not verified against the paper"
+"valves.exhaust_d_mm" = "estimate: 28 mm (typical 4-valve proportions)"
+"valves.exhaust_lift_mm" = "estimate: 8 mm"
+"valves.intake_valves" = "BP-4W is a DOHC 16-valve inline-4 (commonly published): two intake valves per cylinder"
+"valves.exhaust_valves" = "same: two exhaust valves per cylinder"
+"combustion.combustion_efficiency" = "Heywood, ICE Fundamentals sec. 4.9: SI combustion efficiency about 0.95-0.98 at lambda >= 1 (mid value; estimate range); rich mixtures limited by their air in the model"
+"heat" = "engine/data.rs defaults: wall 400/450/500 K, woschni_scale 0.8/1.0/1.2 (estimates; Woschni correlation per Heywood sec. 12.4)"
+"valves.intake_d_mm" = "estimate: no published BP-4W valve sizes found; typical 4-valve proportions for an 83 mm bore (33 / 28 mm), 4 valves per cylinder"
+"valves.intake_lift_mm" = "estimate: 8 mm intake and exhaust"
+"valves.lift_profile" = "estimate: (1 - cos)/2 lift events between the seat timings (residual model overlap factor)"
+"combustion.knock_tau_rpm_exp" = "estimate: LS1 fit reused"
+"combustion.knock_tau_scale" = "estimate: LS1 fit reused (no published knock data for the BP)"
+"combustion.burn_height_exp" = "Hires, Tabaczynski and Novak, SAE 780232: burn angles scale with chamber height at spark (2/3 power); applied to sparks before 20 deg BTDC only"
+"knock" = "estimates (engine/knock.rs defaults): no published per-engine data; charge heating to IVC now modelled (engine/cylinder.rs intake_stroke)"
+"geometry.bore_mm" = "Autospeed BP guide, encycarpedia: 83 mm"
+"geometry.stroke_mm" = "same: 85 mm"
+"geometry.compression" = "sources conflict 9.0-10.0; 9.5 used for NB1"
+"geometry.firing_order" = "commonly published inline-4 order 1-3-4-2"
+"geometry.rod_mm" = "estimate"
+"published" = "140 PS NB1 (sources vary: 140-146 hp, 162-168 Nm)"
+"valves" = "estimate"
+"trigger.crank" = "rusEFI trigger_mazda.cpp NB2 crank (rises 110/180 per 180, 70/110 gaps; tdcPosition 715) and Speeduino wiki Miata 99"
+"trigger.cam" = "rusEFI trigger_mazda.cpp VVT cam shape: windows 325-360, 641-679, 700-720"
+"air" = "estimate; VE calibrated"
+"combustion" = "calibrated (tests/engine.rs, Task 5b with Woschni wall heat, woschni_scale 1.0, trapped state from residual mixing, gas-exchange wall heat): ignition delay 0.35 ms, burn 42 + 1/krpm deg, VE table x1.019 with 5500 x1.029 and 6500 x1.056: WOT 162.6 Nm at 5500 (162), 103.4 kW at 6500 (103)"
+"friction" = "estimate"
+"inertia" = "estimate"
+"injectors" = "estimate"
+"starter" = "estimate"

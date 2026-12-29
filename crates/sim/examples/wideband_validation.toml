@@ -1,0 +1,44 @@
+# Wideband validation scenario (spec §9.4, §9.7; the margin sweep of §9.9 / §12 runs it too): the LS1 from a cold
+# start at idle (the pipe passes the dew point after about 50 s at typ; the stub driver's condensation phase is
+# 60 s), light-off, closed loop, a fuelling step (λ 1 → 0.9 → 1.1 → 1), then 6000 rpm WOT.
+#   lughesen-sim examples/wideband_validation.toml --out sim-out
+#   lughesen-sim margin examples/wideband_validation.toml --kmax 5 --out margin-out
+duration = "130s"
+seed = 1
+board = "../boards/generic.toml"
+record_events = false
+
+[sensors]
+wideband = { part = "../components/sensors/lsu49.toml" }
+
+[stub]
+wideband = { mode = "bosch", dew_s = 60.0 }
+
+[engine]
+file = "../engines/gm_ls1.toml"
+ecu = "ideal"
+ideal_lambda = 1.0
+log_period = "100ms"
+# the stub firmware decodes a missing-tooth crank with one cam tooth
+crank = { kind = "missing_tooth", teeth = 36, missing = 1, first_tooth_deg = 270.0 }
+cam = { kind = "single", angle_deg = 600.0, width_deg = 5.0 }
+
+[[profile]]
+at = "0s"
+throttle_deg = 2.0
+load = { mode = "speed_hold", rpm = 800.0 }
+[[profile]]
+at = "80s"
+lambda = 0.9
+[[profile]]
+at = "85s"
+lambda = 1.1
+[[profile]]
+at = "90s"
+lambda = 1.0
+throttle_deg = 2.0
+load = { mode = "speed_hold", rpm = 800.0 }
+[[profile]]
+at = "96s"
+throttle_deg = 83.0
+load = { mode = "speed_hold", rpm = 6000.0 }

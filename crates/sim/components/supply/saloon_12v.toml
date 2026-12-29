@@ -1,0 +1,9 @@
+name = "12 V saloon"
+emf_v = { min = 12.2, typ = 12.6, max = 12.8 }
+r_int_mohm = { min = 5.0, typ = 8.0, max = 15.0 }
+alternator_v = { min = 13.8, typ = 14.2, max = 14.6 }
+alternator_a = { min = 70.0, typ = 90.0, max = 120.0 }
+alternator_on_rpm = 1000.0
+alternator_ramp_s = 1.0
+starter_stall_a = { min = 250.0, typ = 350.0, max = 450.0 }
+base_load_a = { min = 15.0, typ = 25.0, max = 40.0 }

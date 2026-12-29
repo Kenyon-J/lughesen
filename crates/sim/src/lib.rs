@@ -1,0 +1,26 @@
+//! Virtual engine bench (S1). Design: docs/bench/2026-11-28-sim-framework-design.md.
+pub mod analog;
+pub mod boardfile;
+pub mod checks;
+pub mod config;
+pub mod bus;
+pub mod delay;
+pub mod engine;
+pub mod fault;
+pub mod gate;
+pub mod hal_sim;
+pub mod hbridge;
+pub mod knock;
+pub mod model;
+pub mod observer;
+pub mod paths;
+pub mod range;
+pub mod recorder;
+pub mod runner;
+pub mod sensor;
+pub mod stub_fw;
+pub mod stub_wb;
+pub mod time;
+pub mod wheel;
+pub mod wideband;
+pub mod world;

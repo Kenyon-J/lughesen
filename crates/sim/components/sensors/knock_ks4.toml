@@ -1,0 +1,5 @@
+# Bosch KS4-class piezo knock sensor (block-mounted accelerometer).
+name = "Bosch KS4-class knock sensor"
+mv_per_g = { min = 18.0, typ = 26.0, max = 34.0 }
+f_low_hz = { min = 3000.0, typ = 3000.0, max = 3000.0 }
+source = "Bosch Motorsport KS4-P data sheet: sensitivity 26 +- 8 mV/g at 5 kHz, linear 3-25 kHz; the lower limit modelled as a first-order high-pass"

@@ -1,0 +1,20 @@
+[package]
+name = "lughesen-sim"
+version = "0.1.0"
+description = "Virtual engine bench: runs the firmware core against behavioural board and engine models"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lughesen-board.workspace = true
+lughesen-hal.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+rand_chacha.workspace = true
+rayon.workspace = true
+anyhow.workspace = true
+
+[[bin]]
+name = "lughesen-sim"
+path = "src/main.rs"

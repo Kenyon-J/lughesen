@@ -1,0 +1,66 @@
+# Bosch LSU 4.9 wideband lambda sensor (planar ZrO2 dual cell limiting current sensor with heater).
+# Sources: Bosch TPI Y 258 E00 015e (2005, "TPI") and the Bosch Motorsport LSU 4.9 sheet (2026, "Motorsport").
+# Picker names: lsu49.<key>. Values marked "estimate" have no primary source (spec §11).
+name = "Bosch LSU 4.9"
+
+# Pump current at 780 °C ceramic and 1013 hPa, [λ, Ip mA], ascending λ. Motorsport sheet table "IP [mA] / lambda"
+# (0.65 .. 10.119), extended to air with TPI §3.1 (20.95 % O2: 2.54 mA). Interpolated linearly in 1/λ (monotonic).
+ip_table = [[0.650, -2.000], [0.700, -1.602], [0.750, -1.243], [0.800, -0.927], [0.822, -0.800], [0.850, -0.652],
+  [0.900, -0.405], [0.950, -0.183], [0.970, -0.106], [0.990, -0.040], [1.003, 0.0], [1.010, 0.015], [1.050, 0.097],
+  [1.100, 0.193], [1.132, 0.250], [1.179, 0.329], [1.429, 0.671], [1.701, 0.938], [1.990, 1.150], [2.434, 1.385],
+  [3.413, 1.700], [5.391, 2.000], [7.506, 2.150], [10.119, 2.250], [inf, 2.54]]
+# λ at Ip = 0: Motorsport table 1.003; TPI §3.1 calibration point 1.016 (also the Motorsport accuracy line
+# "1.016 ± 0.007"). The table's λ coordinates move by (lambda_ip0 − 1.003) times a tent weight that is 1 at 1.003 and
+# falls to 0 at ± lambda_ip0_span (spec §4: the curve is a range between the two documents).
+lambda_ip0 = { min = 1.003, typ = 1.003, max = 1.016 }
+# Width of that shift either side of λ 1.003. Estimate (the documents' neighbouring points: TPI 0.90 and 1.18).
+lambda_ip0_span = { min = 0.1, typ = 0.1, max = 0.1 }
+# Ip change with ceramic temperature: approx. 4 %/100 °C (TPI §3.4).
+ip_temp_pct_per_100c = { min = 4.0, typ = 4.0, max = 4.0 }
+# ΔIp/Ip(1013 hPa) vs absolute exhaust pressure, [bar, %]: TPI §3.3, digitised at 0.2 bar steps, ±1 % reading
+# error (spec §4). Lean curve for Ip > 0 (λ > λ_ip0), rich curve otherwise. Linear between points, held at the ends.
+p_factor_lean = [[0.5, -22.0], [0.7, -10.5], [0.9, -3.0], [1.013, 0.0], [1.1, 3.0], [1.3, 7.5], [1.5, 11.0],
+  [1.7, 13.0], [1.9, 15.5], [2.1, 17.5], [2.3, 20.0], [2.5, 22.0]]
+p_factor_rich = [[0.5, -21.0], [0.7, -10.0], [0.9, -2.0], [1.013, 0.0], [1.1, 2.5], [1.3, 6.5], [1.5, 9.0],
+  [1.7, 9.5], [1.9, 10.0], [2.1, 11.0], [2.3, 12.0], [2.5, 12.5]]
+
+# Nernst cell internal resistance Ri,N vs ceramic temperature, [°C, Ω]: TPI §3.4 graph digitised (operating point
+# 300 Ω at 780 °C, TPI §1.3 / §3.4). Interpolated in ln Ri; the end segments extend the curve.
+ri_table = [[630, 1000], [700, 560], [780, 300], [900, 160], [1000, 100], [1100, 72], [1200, 58]]
+# Sensor-to-sensor spread of Ri: ±10 %. Estimate (TPI gives the nominal curve only).
+ri_tol_pct = { min = -10.0, typ = 0.0, max = 10.0 }
+# Below this ceramic temperature both cells are open circuit (no pump current, no Nernst source). Estimate.
+t_cells_open_c = { min = 550.0, typ = 600.0, max = 650.0 }
+# Nernst voltage: 450 mV at λ = 1 (L9780 §4.5/§4.7), Nernst equation on the lean side; rich side rises to a plateau
+# over a λ scale. Both estimates.
+nernst_rich_v = { min = 0.85, typ = 0.9, max = 0.95 }
+nernst_rich_dlambda = { min = 0.002, typ = 0.005, max = 0.01 }
+
+# Heater: cold resistance 3.2 Ω at room temperature incl. cable and connector (TPI §1.5; ±10 % estimate); hot
+# resistance from 7.5 W at 7.5 V at thermal equilibrium in air (TPI §1.5), i.e. 7.5 Ω at 780 °C (TPI §3.4
+# operating point); ±10 % estimate. Linear in temperature between the two.
+r_heater_20c = { min = 2.88, typ = 3.2, max = 3.52 }
+r_heater_hot = { min = 6.75, typ = 7.5, max = 8.25 }
+# One lumped ceramic temperature. Heat capacity: fitted (Task 6) so the Bosch heat-up (TPI §1.6: 8.5 V + 0.4 V/s,
+# at most 13 V) takes a sensor at 20 °C in still air to Ri 300 Ω in 10 s, the TPI §3.2 light-off guide value
+# ("≤ 10 s"); the range (±25 %, 8.3 / 11.4 s) is an estimate.
+c_th_j_per_k = { min = 0.15, typ = 0.2, max = 0.25 }
+# Losses: static gas (convection and radiation) and the hexagon (conduction). Their typical sum is 7.5 W / 760 K =
+# 9.87 mW/K, so 7.5 V (7.5 W) holds 780 °C in static air at 20 °C (TPI §1.5, §3.4). The split: estimate.
+g_gas_w_per_k = { min = 0.0049, typ = 0.00587, max = 0.0069 }
+g_hex_w_per_k = { min = 0.003, typ = 0.004, max = 0.005 }
+# Forced convection: adds g_flow · sqrt(exhaust mass flow in g/s). Estimate.
+g_flow_w_per_k = { min = 0.0005, typ = 0.001, max = 0.002 }
+
+# Gas diffusion from the tip to the cavity, first order, t63. Estimate.
+gas_t63_ms = { min = 40.0, typ = 80.0, max = 150.0 }
+# Hot pump cell: a large capacitance in series with 20-30 Ω (L9780 §4.9).
+r_pump_ohm = { min = 20.0, typ = 25.0, max = 30.0 }
+# Max. pumping current: ≥ −9 mA rich, ≤ 6 mA lean (TPI §1.3).
+ip_limit_rich_ma = { min = -9.0, typ = -9.0, max = -9.0 }
+ip_limit_lean_ma = { min = 6.0, typ = 6.0, max = 6.0 }
+# Trim (TAG) resistor in the connector: each sensor is trimmed (TPI §1.1: 30-300 Ω). 113 Ω typ for "sensor B"
+# (L9780 Figure 13); range estimate.
+rtag_ohm = { min = 80.0, typ = 113.0, max = 150.0 }
+
+source = "Bosch TPI Y 258 E00 015e; Bosch Motorsport LSU 4.9 sheet (2026); ST L9780 DocID026356 Rev 3; estimates as marked"

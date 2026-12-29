@@ -1,0 +1,20 @@
+# Speed and seed sweep of the fixed V8 schedule on the idealised board.
+duration = "2s"
+seed = 1
+board = "../boards/generic.toml"
+record_events = false
+
+[wheel]
+rpm = 3000.0
+teeth = 36
+missing = 1
+cam_angle_deg = 650.0
+
+[[fault]]
+net = "INJ3_CMD"
+kind = "reads_on"
+at = "0.5s"
+
+[sweep]
+rpm = [1000.0, 3000.0, 6000.0, 8000.0]
+seed = [1, 2, 3]

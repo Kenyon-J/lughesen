@@ -1,0 +1,9 @@
+kind = "linear"
+name = "GM 3-bar MAP class"
+min = 1.1
+max = 315.5
+at_min_v = 0.0
+at_max_v = 5.0
+tau_ms = { min = 0.5, typ = 1.0, max = 2.0 }
+error_pct = { min = -1.5, typ = 0.0, max = 1.5 }
+source = "315.5 kPa at 5 V: DIYAutoTune GM 3-bar product page; 0 V point and response estimate"

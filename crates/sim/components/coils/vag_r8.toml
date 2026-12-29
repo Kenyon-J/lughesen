@@ -1,0 +1,7 @@
+name = "VAG R8-type smart coil"
+l_mh = { min = 3.5, typ = 4.2, max = 5.0 }
+r_total_ohm = { min = 0.6, typ = 0.75, max = 0.9 }
+i_limit_a = { min = 6.5, typ = 7.2, max = 8.0 }
+igniter_delay_us = 5.0
+energy = [[5.0, 18.7, 0.82], [6.0, 25.2, 0.93], [7.0, 31.9, 1.03], [8.0, 39.4, 1.12], [9.0, 45.0, 1.17], [10.0, 49.6, 1.21]]
+source = "estimate: P50-M model, longer charge, lower energy"

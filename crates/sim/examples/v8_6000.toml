@@ -1,0 +1,17 @@
+# 8-cylinder fixed schedule at 6000 rpm on the idealised board, one injected readback fault.
+duration = "2s"
+seed = 1
+board = "../boards/generic.toml"
+corner = "typ"
+record_events = true
+
+[wheel]
+rpm = 6000.0
+teeth = 36
+missing = 1
+cam_angle_deg = 650.0
+
+[[fault]]
+net = "INJ3_CMD"
+kind = "reads_on"
+at = "0.5s"
