@@ -16,6 +16,7 @@ pub mod scheduler;
 pub mod sensors;
 pub mod slots;
 pub mod table;
+pub mod throttle;
 pub mod turn;
 pub mod wires;
 

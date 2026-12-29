@@ -1,0 +1,61 @@
+# Ford 2.9 BOB on its own: key on, start, idle, a load it was not told about, a stab at the pedal, and back to idle.
+# The firmware moves the throttle, by wire.
+duration = "20s"
+seed = 1
+board = "../boards/generic.toml"
+corner = "typ"
+record_events = false
+
+[engine]
+file = "../engines/ford_bob.toml"
+throttle = "dbw"
+dbw = "../components/throttles/bosch_etb_70.toml"
+dbw_control = "firmware"
+crank = { kind = "missing_tooth", teeth = 36, missing = 1, first_tooth_deg = 270.0 }
+cam = { kind = "single", angle_deg = 603.0, width_deg = 5.0 }
+
+[stub]
+tables = true   # sensors and base tune instead of a fixed plan
+
+[checks]
+# part tolerances (flow 2 %, dead time 10 %) and a battery step between planning and firing a pulse
+fuel_tol = 0.25
+
+[sensors]
+map = { net = "AN1", part = "../components/sensors/map_gm_1bar.toml" }
+clt = { net = "AN2", part = "../components/sensors/ntc_gm.toml" }
+iat = { net = "AN3", part = "../components/sensors/ntc_gm.toml" }
+tps1 = { net = "AN4", part = "../components/sensors/tps_track1.toml" }
+pps1 = { net = "AN5", part = "../components/sensors/pedal_track1.toml" }
+
+[[profile]]
+at = "0s"
+load = { mode = "free" }
+clt_c = 90.0
+[[profile]]
+at = "0.5s"
+starter = true
+[[profile]]
+at = "3s"
+starter = false
+expect_running = true
+# an air conditioning compressor's worth of load, on and off
+[[profile]]
+at = "8s"
+load = { mode = "brake", nm = 10.0 }
+[[profile]]
+at = "11s"
+load = { mode = "free" }
+# the pedal goes in straight lines from one entry to the next
+[[profile]]
+at = "14s"
+pedal = 0.0
+[[profile]]
+at = "14.01s"
+pedal = 50.0
+[[profile]]
+at = "14.5s"
+pedal = 50.0
+[[profile]]
+at = "14.51s"
+pedal = 0.0

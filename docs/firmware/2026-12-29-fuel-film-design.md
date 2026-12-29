@@ -41,6 +41,8 @@ BOB, LS1, BP4W on the generic board. "Corners": every part and the film at min o
   cranking fuel tuned.
 * **Cold starts need more air** than warm idle gives: about 1.6 times the throttle opening at 20 °C, 2.3 times at -20 °C. On the
   warm opening the BOB's start flare pulls the manifold down to about 15 kPa and the film floods it. That is idle control's job.
+  *2026-12-29:* [idle control](2026-12-29-idle-design.md) now gives it. The table above is from before it, on a held throttle; with it
+  the engines take at most 12 misfires from -20 °C (LS1).
 * **Closing the throttle at 5800 rpm** leaves too much fuel for up to a second (11–96 rich misfires on two of three engines at typ).
   Overrun fuel cut is the usual answer.
 * After the start flare some pulses are below the injector's linear range (`injector_small_pulse`).

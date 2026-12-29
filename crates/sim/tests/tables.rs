@@ -40,9 +40,9 @@ fn rows(path: &Path, cols: &[&str]) -> Vec<Vec<String>> {
 
 static N: AtomicUsize = AtomicUsize::new(0);
 
-/// `start`: extra lines for the first profile segment; `then`: the segments after the starter lets go at 1.2 s.
+/// On a throttle held at one angle. `start`: extra lines for the first profile segment; `then`: the segments after the starter lets go at 1.2 s.
 fn run(engine: &str, throttle: f64, top: &str, start: &str, then: &str, tail: &str) -> Run {
-    let text = format!(r#"seed = 1
+    simulate(&format!(r#"seed = 1
 board = "boards/generic.toml"
 record_events = false
 {top}
@@ -70,8 +70,47 @@ throttle_deg = {throttle}
 starter = false
 expect_running = true
 {then}
-{tail}"#);
-    let c = RunConfig::parse(&text, "tables test").unwrap();
+{tail}"#))
+}
+
+/// With the firmware's idle control: an engine on its own needs somebody at the throttle. Key on, starter from 0.5 to 3 s.
+fn run_idling(engine: &str, top: &str, start: &str, tail: &str) -> Run {
+    simulate(&format!(r#"seed = 1
+board = "boards/generic.toml"
+record_events = false
+{top}
+[engine]
+file = "engines/{engine}.toml"
+log_period = "10ms"
+throttle = "dbw"
+dbw = "components/throttles/bosch_etb_70.toml"
+dbw_control = "firmware"
+crank = {{ kind = "missing_tooth", teeth = 36, missing = 1, first_tooth_deg = 270.0 }}
+cam = {{ kind = "single", angle_deg = 603.0, width_deg = 5.0 }}
+[stub]
+tables = true
+[sensors]
+map = {{ net = "AN1", part = "components/sensors/map_gm_1bar.toml" }}
+tps1 = {{ net = "AN4", part = "components/sensors/tps_track1.toml" }}
+pps1 = {{ net = "AN5", part = "components/sensors/pedal_track1.toml" }}
+clt = {{ net = "AN2", part = "components/sensors/ntc_gm.toml" }}
+iat = {{ net = "AN3", part = "components/sensors/ntc_gm.toml" }}
+[[profile]]
+at = "0s"
+load = {{ mode = "free" }}
+{start}
+[[profile]]
+at = "0.5s"
+starter = true
+[[profile]]
+at = "3s"
+starter = false
+expect_running = true
+{tail}"#))
+}
+
+fn simulate(text: &str) -> Run {
+    let c = RunConfig::parse(text, "tables test").unwrap();
     let out = std::env::temp_dir().join(format!("lughesen-tab-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
     let s = run_one(&c, &crate_dir(), &out, &|b: &Board, p: &PlantInfo| StubFirmware::new({ let mut sc = StubConfig::for_plant(p); c.stub.apply(&mut sc); sc }, b)).unwrap();
     let f = |s: &str| s.parse::<f64>().unwrap_or(f64::NAN);
@@ -102,8 +141,8 @@ fn sound_but_for(r: &Run, but: &str) -> Result<(), String> {
 #[test]
 fn engines_start_and_settle_at_idle_near_their_target() {
     let jobs: Vec<_> = ENGINES.iter().flat_map(|e| CORNERS.map(|c| (*e, c))).collect();
-    report(jobs.par_iter().filter_map(|&((e, th), corner)| {
-        let r = run(e, th, &format!("duration = \"44s\"\ncorner = \"{corner}\""), "", "", "");
+    report(jobs.par_iter().filter_map(|&((e, _), corner)| {
+        let r = run_idling(e, &format!("duration = \"44s\"\ncorner = \"{corner}\""), "", "");
         // after-start enrichment is over by 42 s; the target is lambda 1
         let l = mean(&r.lambdas(42.0, 44.0));
         let v: Vec<f64> = r.rpm.iter().filter(|x| x.0 > 40.0).map(|x| x.1).collect();
@@ -123,8 +162,8 @@ fn engines_start_and_settle_at_idle_near_their_target() {
 fn full_load_is_fuelled_to_target_and_the_throttle_can_be_snapped() {
     let jobs: Vec<_> = ENGINES.iter().flat_map(|e| CORNERS.iter().flat_map(move |c| [1500.0, 5800.0].map(|n| (*e, *c, n)))).collect();
     report(jobs.par_iter().filter_map(|&((e, th), corner, rpm)| {
-        // through 900 rpm: the bench's speed hold is a step
-        let then = at("29s", 900.0, th) + &at("30s", rpm, 15.0) + &at("33s", rpm, 15.0) + &at("33.1s", rpm, 83.0) + &at("34s", rpm, 83.0) + &at("34.1s", rpm, 15.0);
+        // held from the start, through 900 rpm: the bench's speed hold is a step
+        let then = at("1.3s", 900.0, th) + &at("30s", rpm, 15.0) + &at("33s", rpm, 15.0) + &at("33.1s", rpm, 83.0) + &at("34s", rpm, 83.0) + &at("34.1s", rpm, 15.0);
         let r = run(e, th, &format!("duration = \"36s\"\ncorner = \"{corner}\""), "", &then, "");
         let l = mean(&r.lambdas(33.6, 34.0));
         let leanest = r.lambdas(33.0, 34.0).into_iter().fold(0.0, f64::max);
@@ -157,7 +196,7 @@ fn a_broken_sensor_is_reported_and_the_engine_pulls_on() {
         .flat_map(move |n| ["short_gnd", "short5v", "open"].map(|k| (*e, n, k)))).collect();
     report(jobs.par_iter().filter_map(|&((e, th), net, kind)| {
         let fault = format!("[[sensor_fault]]\nnet = \"{net}\"\nkind = \"{kind}\"\nat = \"5s\"\n");
-        let r = run(e, th, "duration = \"7s\"", "", &(at("3s", 900.0, th) + &at("4s", 3000.0, 15.0)), &fault);
+        let r = run(e, th, "duration = \"7s\"", "", &(at("1.3s", 900.0, th) + &at("4s", 3000.0, 15.0)), &fault);
         let l = r.lambdas(4.9, 7.0);
         let (lo, hi) = l.iter().fold((f64::MAX, 0f64), |a, &x| (a.0.min(x), a.1.max(x)));
         let ok = sound(&r).and_then(|_| if r.failed("sensor_fault_detect") { Err(r.detail("sensor_fault_detect")) } else { Ok(()) })
@@ -169,8 +208,8 @@ fn a_broken_sensor_is_reported_and_the_engine_pulls_on() {
 #[test]
 fn idling_without_a_sensor_supply_or_manifold_sensor() {
     let jobs: Vec<_> = ENGINES.iter().flat_map(|e| [("", "supply_short"), ("AN1", "short_gnd"), ("AN1", "short5v")].map(|f| (*e, f))).collect();
-    report(jobs.par_iter().filter_map(|&((e, th), (net, kind))| {
-        let r = run(e, th, "duration = \"8s\"", "", "", &format!("[[sensor_fault]]\nnet = \"{net}\"\nkind = \"{kind}\"\nat = \"4s\"\n"));
+    report(jobs.par_iter().filter_map(|&((e, _), (net, kind))| {
+        let r = run_idling(e, "duration = \"8s\"", "", &format!("[[sensor_fault]]\nnet = \"{net}\"\nkind = \"{kind}\"\nat = \"4s\"\n"));
         // The bench idles at about 20 kPa, so a grounded sensor is told from vacuum only once the speed has dropped: a few
         // lean cycles.
         let n = r.misfires(3.5).len();
@@ -180,18 +219,19 @@ fn idling_without_a_sensor_supply_or_manifold_sensor() {
     }).collect());
 }
 
-/// Typical port walls, from frost to hot. The cold engines get more air, as an idle valve or electronic throttle would give:
-/// on the warm idle opening the flare pulls the manifold down so far that the film floods the engine.
+/// Typical port walls, from frost to hot.
 #[test]
 fn starts_from_frost_to_hot() {
-    let jobs: Vec<_> = ENGINES.iter().flat_map(|e| [(-20.0, 2.3), (0.0, 2.0), (20.0, 1.6), (50.0, 1.2), (100.0, 1.0)].map(|c| (*e, c))).collect();
-    report(jobs.par_iter().filter_map(|&((e, th), (clt, air))| {
-        let r = run(e, th * air, "duration = \"8s\"", &format!("clt_c = {clt:.1}\niat_c = {:.1}", f64::min(clt, 25.0)), "", "");
+    let jobs: Vec<_> = ENGINES.iter().flat_map(|e| [-20.0, 0.0, 20.0, 50.0, 100.0].map(|c| (*e, c))).collect();
+    report(jobs.par_iter().filter_map(|&((e, _), clt)| {
+        let r = run_idling(e, "duration = \"8s\"", &format!("clt_c = {clt:.1}\niat_c = {:.1}", f64::min(clt, 25.0)), "");
         let l = mean(&r.lambdas(6.0, 8.0));
         println!("{e} {clt} degC: {:.0} rpm, lambda {l:.2}, {} misfires", r.mean_rpm(6.0), r.misfires(0.0).len());
+        // in frost the flare leaves the ports far too wet for a turn or two: two misfires a cylinder on the V8
+        let most = if clt < 0.0 { 16 } else { 8 };
         // a long cranking pulse is still open when a frozen engine fires and speeds up
         let ok = if clt > 0.0 { sound(&r) } else { sound_but_for(&r, "injector_pulse") };
-        ok.and_then(|_| if r.mean_rpm(6.0) > 600.0 && (0.85..1.02).contains(&l) && r.misfires(0.0).len() <= 8 && r.misfires(3.0).is_empty() { Ok(()) }
+        ok.and_then(|_| if r.mean_rpm(6.0) > 600.0 && (0.85..1.02).contains(&l) && r.misfires(0.0).len() <= most && r.misfires(3.0).is_empty() { Ok(()) }
             else { Err(format!("{:.0} rpm, lambda {l:.2}, misfires {:?}", r.mean_rpm(6.0), r.misfires(0.0))) }).err().map(|m| format!("{e} {clt} degC: {m}"))
     }).collect());
 }

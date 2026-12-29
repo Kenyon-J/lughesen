@@ -14,6 +14,19 @@ fn locate(axis: &[f32], v: f32) -> (usize, f32) {
     (i, (v - axis[i]) / (axis[i + 1] - axis[i]))
 }
 
+/// Where in `lo..=hi` the never falling `f` reaches `target`; the nearer end when it does not.
+pub fn solve(f: impl Fn(f32) -> f32, target: f32, lo: f32, hi: f32) -> f32 {
+    let (mut lo, mut hi) = (lo, hi);
+    if f(lo) >= target { return lo; }
+    if f(hi) < target { return hi; }
+    // to 1/65536 of the range
+    for _ in 0..16 {
+        let mid = 0.5 * (lo + hi);
+        if f(mid) < target { lo = mid } else { hi = mid }
+    }
+    0.5 * (lo + hi)
+}
+
 fn rising(axis: &[f32]) -> bool { axis.len() >= 2 && axis.iter().all(|v| v.is_finite()) && axis.windows(2).all(|w| w[0] < w[1]) }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -71,6 +84,13 @@ mod tests {
         assert_eq!(t.at(5.0, 0.5), 55.0);
         assert_eq!(t.at(5.0, 2.0), 205.0);
         assert_eq!([t.at(-1.0, -1.0), t.at(99.0, 99.0)], [0.0, 310.0]);
+    }
+
+    #[test]
+    fn solving_a_curve_undoes_it() {
+        let c = Curve { x: [0.0, 10.0, 30.0], y: [1.0, 2.0, 6.0] };
+        for x in [0.5, 9.0, 17.0, 29.9] { assert!((solve(|x| c.at(x), c.at(x), 0.0, 30.0) - x).abs() < 1e-3); }
+        assert_eq!([solve(|x| c.at(x), 0.5, 0.0, 30.0), solve(|x| c.at(x), 7.0, 0.0, 30.0)], [0.0, 30.0]);
     }
 
     #[test]

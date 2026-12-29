@@ -5,17 +5,18 @@ and records it. The designs beside this file give the models, their sources and 
 
 ## Run it
 
-    cargo run --release -p lughesen-sim -- crates/sim/examples/bob_tables.toml --out sim-out
+    cargo run --release -p lughesen-sim -- crates/sim/examples/bob_idle.toml --out sim-out
 
 | Example | What it does |
 |---|---|
+| `bob_idle.toml` | Ford 2.9 on its own: start, idle, an unannounced load, a stab at the pedal, and back to idle, with the firmware moving the throttle |
 | `bob_tables.toml` | Ford 2.9 started from rest, idled, then the throttle snapped open, on the firmware's own sensors and tables (`[stub] tables = true`) |
 | `bob_3000.toml` | The same engine held at 3000 rpm, fixed plan |
 | `v8_6000.toml` | A trigger wheel at 6000 rpm and eight cylinders' outputs, fixed plan |
 | `sweep_v8.toml` | A `[sweep]` table: every combination, in parallel |
 | `wideband_validation.toml` | The wideband controller from cold (`[stub] wideband = { mode = "bosch" }`) |
 
-`bob_tables.toml` fails `injector_small_pulse` for now: after the start flare some pulses are below the injector's linear
+Both fail `injector_small_pulse` for now: when the speed falls from a flare some pulses are below the injector's linear
 range (see the [fuel film design](../firmware/2026-12-29-fuel-film-design.md)).
 
 | File written | When |

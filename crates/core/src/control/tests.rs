@@ -17,6 +17,7 @@ pub fn cal() -> Calibration {
     Calibration {
         displacement_cc: 500.0, cylinders: 4, stoich_afr: 14.7, load: LoadSource::ManifoldPressure, fallback_tps_pct: 1.0,
         ve: flat(500.0, 500.0, 20.0, 6.0, 0.8), lambda: flat(500.0, 900.0, 20.0, 12.0, 1.0), advance, map_estimate,
+        late_spark: Curve { x: [0.0, 6.0, 12.0, 18.0, 24.0, 30.0], y: [1.0, 0.99, 0.95, 0.9, 0.8, 0.7] },
         coolant_share: Curve { x: [0.0, 5.0, 10.0, 20.0, 50.0, 100.0], y: [0.25; 6] }, manifold_l: 2.0, ivc_btdc_deg: 120.0,
         injector: Injector { flow_mg_ms: 4.0, ref_bar: 3.0, rail_bar: 3.0, pressure: FuelPressure::ManifoldReferenced,
             dead_ms: curve(VOLTS, [3.2, 2.0, 1.25, 0.85, 0.7, 0.55, 0.47, 0.4]), dead_ms_per_bar: 0.03, min_ms: 0.4, max_duty: 0.75 },
@@ -28,7 +29,7 @@ pub fn cal() -> Calibration {
     }
 }
 
-fn warm() -> Readings { Readings { map_kpa: Some(50.0), tps_pct: Some(10.0), clt_c: 85.0, iat_c: 25.0, battery_v: 14.0, rpm: 2000.0 } }
+fn warm() -> Readings { Readings { map_kpa: Some(50.0), tps_pct: Some(10.0), clt_c: 85.0, iat_c: 25.0, battery_v: 14.0, rpm: 2000.0, ..Readings::default() } }
 
 /// The facts and the demand of the last millisecond, side by side.
 #[derive(Debug, PartialEq)]
@@ -114,7 +115,7 @@ fn flood_clear_stops_the_fuel_only_while_cranking() {
 fn throttle_stands_in_for_a_lost_manifold_sensor() {
     let mut c = Controller::new(cal()).unwrap();
     assert_eq!(hold(&mut c, Readings { map_kpa: None, tps_pct: Some(99.0), ..warm() }, 10).map_kpa, 98.0);
-    assert_eq!(hold(&mut c, Readings { map_kpa: None, tps_pct: None, ..warm() }, 10).map_kpa, 40.0);
+    close(hold(&mut c, Readings { map_kpa: None, tps_pct: None, ..warm() }, 2000).map_kpa, 40.0);
     let mut c = Controller::new(Calibration { load: LoadSource::Throttle, ..cal() }).unwrap();
     assert_eq!(hold(&mut c, Readings { tps_pct: Some(99.0), ..warm() }, 10).map_kpa, 98.0);
 }
@@ -199,4 +200,35 @@ fn the_injector_gets_time_to_close_and_tiny_pulses_are_left_out() {
     c.now.fuel_mg = 0.79;
     assert_eq!(c.pulse(0.79), (0.0, 0.0));
     close(c.pulse(0.81).1, 1.6);
+}
+
+/// After a closing throttle the walls go on feeding the cylinders for the load that was.
+#[test]
+fn wet_walls_are_known_for_the_torque_they_feed() {
+    let mut film = cal();
+    (film.film.stick, film.film.dry_s) = (curve(CLT, [0.8; 8]), curve(CLT, [5.0; 8]));
+    let mut c = Controller::new(film).unwrap();
+    let run = |c: &mut Controller, kpa: f32, cycles: u32| for _ in 0..cycles {
+        hold(c, Readings { map_kpa: Some(kpa), ..warm() }, 60);
+        for i in 0..4 { c.injected(i); }
+    };
+    run(&mut c, 80.0, 400);
+    let loaded = c.torque_pct(80.0);
+    assert!((0.4..0.75).contains(&(c.facts.wet_pct / loaded)), "steady: always less than there is, {} of {loaded}", c.facts.wet_pct);
+    run(&mut c, 20.0, 3);
+    assert!(c.facts.wet_pct > 1.2 * c.torque_pct(20.0), "{} against {}", c.facts.wet_pct, c.torque_pct(20.0));
+    run(&mut c, 20.0, 1000);
+    assert!(c.facts.wet_pct < c.torque_pct(20.0));
+}
+
+/// The manifold takes its time to fill, with a sensor or without.
+#[test]
+fn the_stand_in_for_the_manifold_sensor_fills_like_a_manifold() {
+    let mut c = Controller::new(cal()).unwrap();
+    let blind = Readings { map_kpa: None, ..warm() };
+    close(hold(&mut c, blind, 1000).map_kpa, 40.0);
+    let open = Readings { tps_pct: Some(99.0), ..blind };
+    let (first, later) = (hold(&mut c, open, 1).map_kpa, hold(&mut c, open, 60).map_kpa);
+    assert!(first < 65.0 && later > first + 10.0 && later < 97.0, "{first} then {later}");
+    close(hold(&mut c, open, 1000).map_kpa, 98.0);
 }

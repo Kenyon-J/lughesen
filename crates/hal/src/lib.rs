@@ -89,6 +89,8 @@ pub enum Note {
     Knock { cyl: u8, intensity: f32 },
     /// Engine-cycle angle (0..720) the crank decoder reports at the time of the note.
     CrankPosition { angle_deg: f32 },
+    /// Where the firmware wants the throttle plate, degrees from the closed stop.
+    ThrottleTarget { deg: f32 },
     /// The measured lambda the firmware decoded from the wideband controller.
     Lambda { value: f32 },
 }

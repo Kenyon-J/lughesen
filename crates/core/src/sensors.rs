@@ -163,6 +163,8 @@ pub struct SensorsConfig {
     pub sensor_supply: SupplyConfig,
     pub map: Option<SensorConfig>,
     pub tps: Option<SensorConfig>,
+    /// Accelerator pedal, %.
+    pub pedal: Option<SensorConfig>,
     pub clt: Option<SensorConfig>,
     pub iat: Option<SensorConfig>,
     /// Manifold pressure is averaged over this much crank rotation: the firing interval, or 720 for one runner of
@@ -179,8 +181,12 @@ pub struct SensorsConfig {
 pub struct Readings {
     /// kPa. None: no sensor, or a faulty one.
     pub map_kpa: Option<f32>,
-    /// 0..100 %.
+    /// 0..100 %, or a little less than 0 when the sensor reads low at the closed stop.
     pub tps_pct: Option<f32>,
+    /// The latest throttle reading was out of range, but not for long enough to be a fault: `tps_pct` is an older value.
+    pub tps_suspect: bool,
+    /// 0..100 %. None: no pedal sensor, or a faulty one.
+    pub pedal_pct: Option<f32>,
     pub clt_c: f32,
     pub iat_c: f32,
     pub battery_v: f32,
@@ -192,6 +198,7 @@ pub struct Sensors {
     cfg: SensorsConfig,
     map: Option<Channel>,
     tps: Option<Channel>,
+    pedal: Option<Channel>,
     clt: Option<Channel>,
     iat: Option<Channel>,
     battery: Option<f32>,
@@ -219,7 +226,7 @@ impl SensorsConfig {
 impl Sensors {
     pub fn new(cfg: SensorsConfig) -> Self {
         let c = |s: Option<SensorConfig>| s.map(Channel::new);
-        Sensors { map: c(cfg.map), tps: c(cfg.tps), clt: c(cfg.clt), iat: c(cfg.iat), battery: None, battery_bad: 0, supply_bad: 0,
+        Sensors { map: c(cfg.map), tps: c(cfg.tps), pedal: c(cfg.pedal), clt: c(cfg.clt), iat: c(cfg.iat), battery: None, battery_bad: 0, supply_bad: 0,
             supply: 5.0 / cfg.adc_vref, teeth: 0, map_mean: None, deep_vacuum: None, rpm: 0.0, still_ms: STILL_MS, cfg }
     }
 
@@ -256,7 +263,7 @@ impl Sensors {
                 _ => None,
             };
             if self.deep_vacuum.is_none() && let Some(m) = &mut self.map { m.tick(hal, share); }
-            for c in [&mut self.tps, &mut self.clt, &mut self.iat].into_iter().flatten() { c.tick(hal, share); }
+            for c in [&mut self.tps, &mut self.pedal, &mut self.clt, &mut self.iat].into_iter().flatten() { c.tick(hal, share); }
         }
         self.follow(turn);
     }
@@ -280,7 +287,9 @@ impl Sensors {
         let good = |c: &Option<Channel>| c.as_ref().filter(|_| !supply_lost).and_then(|c| c.good());
         Readings {
             map_kpa: good(&self.map).map(|direct| self.deep_vacuum.or(self.map_mean).unwrap_or(direct)),
-            tps_pct: good(&self.tps).map(|x| x.clamp(0.0, 100.0)),
+            tps_pct: good(&self.tps).map(|x| x.clamp(-5.0, 100.0)),
+            tps_suspect: self.supply_bad > 0 || self.tps.as_ref().is_some_and(|c| !c.faulty && c.count > 0),
+            pedal_pct: good(&self.pedal).map(|x| x.clamp(0.0, 100.0)),
             clt_c: good(&self.clt).unwrap_or(self.cfg.fallback_clt_c),
             iat_c: good(&self.iat).unwrap_or(self.cfg.fallback_iat_c),
             battery_v: self.battery.filter(|_| self.battery_bad < FAULT_MS).unwrap_or(self.cfg.fallback_v),

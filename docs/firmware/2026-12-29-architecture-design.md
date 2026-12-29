@@ -1,7 +1,7 @@
 # Lughesen firmware architecture
 
-Date: 2026-12-29. Status: **accepted**, reviewed against the sources at the end. Built so far: steps 1 and 3 of section 11, on the
-bench. Step 2 waits for a dev board, so the timing targets of section 10 are unproven.
+Date: 2026-12-29. Status: **accepted**, reviewed against the sources at the end. Built so far: steps 1 and 3 of section 11 and idle
+from step 4, on the bench. Step 2 waits for a dev board, so the timing targets of section 10 are unproven.
 
 ## 1. The idea
 
@@ -381,8 +381,8 @@ before anything else is built on it.
 1. **Thread the needle.** One tooth in, one spark out, one trivial request, through every layer, on the bench.
 2. **The same on a dev board**, with the measurements of section 10. This decides whether the design stands.
 3. **Move the decoder, scheduler, sensors, tables and fuel film** into the structure, one at a time.
-4. **Idle becomes the first feature**, then overrun cut. They prove section 6. Idle's present draft overrides spark directly
-   and is rewritten as a request.
+4. **Idle becomes the first feature**, then overrun cut. They prove section 6. Idle is
+   [done](2026-12-29-idle-design.md).
 5. **Settings schema, tuning link and storage.**
 6. **The throttle monitor**, before any electronic throttle runs on an engine.
 

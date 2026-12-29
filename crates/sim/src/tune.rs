@@ -5,11 +5,12 @@
 use crate::{
     boardfile::{Board, BoardFile, CornerMode},
     config::RunConfig,
-    engine::{air::Throttle, coil::{Coil, CoilSpec}, cylinder::P_ATM, data::EngineData, injector::{Injector, InjectorSpec}, FuelSystem, Intake, AFR_ST},
+    engine::{air::Throttle, throttle::ThrottleSpec, coil::{Coil, CoilSpec}, cylinder::P_ATM, data::EngineData, flame, residual::ResidualModel, injector::{Injector, InjectorSpec}, FuelSystem, Intake, AFR_ST, FULL_LOAD_RPM},
     sensor::SensorSpec,
 };
 use anyhow::{bail, Context};
 use lughesen_core::{
+    features::{Settings, driver, idle}, throttle::ThrottleCal,
     film::FilmCal,
     control::{Calibration, FuelPressure, Injector as InjectorCal, LoadSource},
     sensors::{FrontEnd, SensorConfig, SensorsConfig, SupplyConfig, Transfer, NTC_POINTS},
@@ -24,7 +25,13 @@ use std::{array::from_fn, path::Path};
 pub struct Tune {
     pub cal: Calibration,
     pub sensors: SensorsConfig,
+    pub features: Settings,
+    /// With `throttle = "dbw"` and `dbw_control = "firmware"`; idle control and the pedal come with it.
+    pub throttle: Option<ThrottleCal>,
 }
+
+/// Beyond this the spark meets a charge too thin and too cool to light reliably. Estimate.
+const MOST_ADVANCE: f64 = 42.0;
 
 const VOLTS: [f32; 8] = [6.0, 8.0, 10.0, 11.0, 12.0, 13.0, 14.0, 16.0];
 const CLT: [f32; 8] = [-40.0, -20.0, 0.0, 20.0, 40.0, 60.0, 70.0, 90.0];
@@ -63,29 +70,38 @@ fn read<T: serde::de::DeserializeOwned>(path: &Path) -> anyhow::Result<T> {
 impl Tune {
     pub fn for_run(cfg: &RunConfig, base: &Path, d: &EngineData) -> anyhow::Result<Tune> {
         let e = cfg.engine.as_ref().context("the firmware tables need an [engine]")?;
-        if e.intake == Intake::Itb || e.dbw.is_some() { bail!("[stub] tables: the base tune knows the engine file's own throttle and plenum only, not `dbw` or `intake = \"itb\"`"); }
+        let ours = e.throttle == crate::config::ThrottleMode::Dbw && e.dbw_control == crate::engine::DbwControl::Firmware;
+        if e.intake == Intake::Itb || (e.dbw.is_some() && !ours) {
+            bail!("[stub] tables: the base tune knows one throttle on a plenum: the engine file's own, or a `dbw` part with throttle = \"dbw\" and dbw_control = \"firmware\"");
+        }
         let mut rng = ChaCha8Rng::seed_from_u64(0);
         let board = BoardFile::load(&base.join(&cfg.board))?.resolve(CornerMode::Typ, &mut rng)?;
         let injector = match &e.injector { Some(p) => read(&base.join(p))?, None => InjectorSpec::default_for(d.injectors.flow_ccmin) };
         let coil = match &e.coil { Some(p) => read(&base.join(p))?, None => CoilSpec::bosch_p50m() };
-        let cal = calibration(d, &injector, &coil, e.fuel_system, e.rail_bar, e.fuel_film);
+        let plate: Option<ThrottleSpec> = e.dbw.as_ref().map(|p| read(&base.join(p))).transpose()?;
+        let mut d = d.clone();
+        if let Some(t) = &plate { d.air.throttle_bore_mm = t.bore_mm; }
+        let d = &d;
+        let cal = calibration(d, &injector, &coil, e.fuel_system, e.rail_bar, e.fuel_film, plate.is_some());
         if let Some(p) = cal.problem() { bail!("base tune: {p}"); }
-        Ok(Tune { cal, sensors: sensors(cfg, base, &board, d)? })
+        let mut features = Settings { cranking_spark: Some(Default::default()), ..Settings::default() };
+        if plate.is_some() { (features.driver, features.idle) = (Some(pedal()), Some(idle(d))); }
+        Ok(Tune { cal, sensors: sensors(cfg, base, &board, d)?, features, throttle: plate.map(|t| position(&t, d)) })
     }
 }
 
-fn calibration(d: &EngineData, inj: &InjectorSpec, coil: &CoilSpec, fuel: FuelSystem, rail_bar: f64, film: bool) -> Calibration {
+fn calibration(d: &EngineData, inj: &InjectorSpec, coil: &CoilSpec, fuel: FuelSystem, rail_bar: f64, film: bool, idle_control: bool) -> Calibration {
     let mut rng = ChaCha8Rng::seed_from_u64(0);
     let max = d.geometry.max_rpm;
     let idle = d.geometry.idle_rpm;
     let kpa: [f32; 16] = from_fn(|i| 15.0 + 6.0 * i as f32);
     let thr = Throttle { bore: d.air.throttle_bore_mm * 1e-3, closed_deg: d.air.throttle_closed_deg, cd: d.air.throttle_cd, leak: d.air.leak_mm2 * 1e-6 };
     let open = 90.0 - d.air.throttle_closed_deg;
-    // Full load, a little short of best torque; more at part load, where the charge burns slowly.
-    let wot = [(500.0, 8.0), (1000.0, 12.0), (2000.0, 17.0), (3000.0, 21.0), (4000.0, 23.0), (6000.0, 26.0), (7500.0, 27.0)];
     let spark = |rpm: f64, kpa: f64| {
-        let road = lerp(&wot, rpm) + 0.2 * (100.0 - kpa).clamp(0.0, 60.0);
-        // Around idle the advance falls as the speed rises, so that a dip in speed is answered with torque.
+        let road = road_spark(d, rpm, kpa);
+        // idle control holds the spark back itself, and needs to know what there is to hold back
+        if idle_control { return road; }
+        // Without it the advance falls around idle as the speed rises, so that a dip in speed is answered with torque.
         let at_idle = 14.0 - (rpm - idle) * 0.02;
         let share = ((rpm - 1.3 * idle) / (0.7 * idle)).clamp(0.0, 1.0);
         at_idle.clamp(8.0, 20.0) * (1.0 - share) + road * share
@@ -108,6 +124,8 @@ fn calibration(d: &EngineData, inj: &InjectorSpec, coil: &CoilSpec, fuel: FuelSy
         ve: grid(speeds(max), kpa, |r, p| d.ve(r, p * 1e3)),
         lambda: grid(speeds(max), from_fn(|i| [20.0, 40.0, 60.0, 70.0, 80.0, 88.0, 95.0, 105.0][i]), |_, p| lerp(&[(0.0, 1.0), (70.0, 1.0), (95.0, 0.88), (110.0, 0.88)], p)),
         advance: grid(speeds(max), kpa, spark),
+        // a dyno sweep of the bench engines, at idle and at part load: 2.8e-4 per degree squared fits all three within 3 %
+        late_spark: { let late = [0.0, 6.0, 12.0, 18.0, 24.0, 30.0]; Curve { x: late, y: late.map(|deg| 1.0 - 2.8e-4 * deg * deg) } },
         fallback_tps_pct: (0..200).map(|i| i as f64 * 0.05).find(|p| steady_map(d, &thr, idle, p / 100.0 * open) > 22e3).unwrap_or(1.0) as f32,
         map_estimate: grid(speeds(max), from_fn(|i| [0.0, 1.5, 3.0, 5.0, 8.0, 12.0, 17.0, 24.0, 35.0, 50.0, 70.0, 100.0][i]),
             |r, pct| steady_map(d, &thr, r, pct / 100.0 * open) / 1e3),
@@ -143,6 +161,63 @@ fn calibration(d: &EngineData, inj: &InjectorSpec, coil: &CoilSpec, fuel: FuelSy
     }
 }
 
+/// Full load: a little short of best torque. At part load the charge burns more slowly, and half of what that adds to the burn
+/// goes before the spark, so that half the fuel is still burned at the same angle.
+fn road_spark(d: &EngineData, rpm: f64, kpa: f64) -> f64 {
+    let full_load = lerp(&[(500.0, 8.0), (1000.0, 12.0), (2000.0, 17.0), (3000.0, 21.0), (4000.0, 23.0), (6000.0, 26.0), (7500.0, 27.0)], rpm);
+    let burn = d.combustion.burn_deg_base + d.combustion.burn_deg_per_krpm * rpm / 1000.0;
+    (full_load + 0.5 * burn * (slowness(d, rpm, kpa * 1e3) - 1.0).max(0.0)).min(MOST_ADVANCE)
+}
+
+/// How much longer than at full load the charge burns at this speed and manifold pressure (Pa).
+fn slowness(d: &EngineData, rpm: f64, p: f64) -> f64 {
+    let model = ResidualModel::new(&d.geometry(), d.geometry.compression, d.combustion.gamma, &d.valves.gear());
+    flame::slowness(d.steady_charge(&model, rpm, p), d.steady_charge(&model, FULL_LOAD_RPM, P_ATM))
+}
+
+/// Pedal to torque: gentle at first, all of it on the floor.
+fn pedal() -> driver::Settings {
+    driver::Settings { pedal: Curve { x: [0.0, 5.0, 15.0, 30.0, 45.0, 60.0, 80.0, 100.0], y: [0.0, 0.03, 0.1, 0.24, 0.4, 0.57, 0.8, 1.0] }, release_s: 0.4 }
+}
+
+/// Speeds are estimates; the rest follows from the engine's size, its inertia and its manifold. Sweeps on the bench put
+/// these gains in the middle of what works on every engine (docs/firmware/2026-12-29-idle-design.md).
+fn idle(d: &EngineData) -> idle::Settings {
+    const LOAD_NM: f64 = 10.0; // what may come along unannounced
+    let warm = d.geometry.idle_rpm;
+    let target = [600.0, 550.0, 450.0, 300.0, 200.0, 80.0, 20.0, 0.0].map(|above| warm + above);
+    // the bench engines idle at about this pressure whatever the speed
+    let torque = target.map(|rpm| 95.0 * d.ve(rpm, 25e3) * 25.0 / (d.ve(rpm, 101.3e3) * 101.3));
+    let curve = |y: [f64; 8]| Curve { x: CLT, y: y.map(|v| v as f32) };
+    let displacement = d.geometry().displacement();
+    // one percent of torque in Nm (full load is about 12.5 bar of mean pressure), and the rpm per second it gives
+    let nm = 12.5e5 * displacement / (4.0 * std::f64::consts::PI) / 100.0;
+    let agility = nm / d.inertia.kg_m2 * 30.0 / std::f64::consts::PI;
+    // the manifold's time constant: its volume against what the cylinders draw
+    let fill_s = d.air.manifold_l / (d.ve(warm, 25e3) * displacement * 1e3 * warm / 120.0);
+    let p = 6.0 / agility;
+    idle::Settings { target_rpm: curve(target), torque_pct: curve(torque), start_pct: 10.0, start_s: 1.5, reserve_pct: (LOAD_NM / nm) as f32,
+        p: p as f32, i: (2.2 * p) as f32, most_trim_pct: 8.0, learn_within_rpm: 300.0, lead_s: (0.7 * fill_s) as f32 }
+}
+
+fn position(t: &ThrottleSpec, d: &EngineData) -> ThrottleCal {
+    // volts at the motor that balance a torque at the plate
+    let volts = |nm: f64| (nm / (t.gear.typ * t.kt_nm_per_a.typ) * t.r_ohm.typ) as f32;
+    let deg = std::f64::consts::PI / 180.0;
+    let travel = 90.0 - d.air.throttle_closed_deg;
+    ThrottleCal {
+        deg_per_pct: (travel / 100.0) as f32,
+        max_deg: travel.min(t.max_deg) as f32,
+        limp_deg: t.limp_deg.typ as f32,
+        hold_open_v: (volts(t.preload_open_nm.typ), volts(t.k_open_nm_per_rad.typ * deg)),
+        hold_close_v: (volts(t.preload_close_nm.typ), volts(t.k_close_nm_per_rad.typ * deg)),
+        kp: (90.0 * deg) as f32, ki: (1000.0 * deg) as f32, kd: (1.6 * deg) as f32, speed_ms: 2.0,
+        back_v: (t.kt_nm_per_a.typ * t.gear.typ * deg) as f32,
+        // the motor's rated current, through the least winding resistance
+        max_v: (0.95 * t.max_current_a * t.r_ohm.min) as f32,
+    }
+}
+
 fn sensors(cfg: &RunConfig, base: &Path, board: &Board, d: &EngineData) -> anyhow::Result<SensorsConfig> {
     let fe = |net: &str| -> anyhow::Result<(AnalogId, FrontEnd)> {
         let a = board.analog.iter().find(|a| a.net == net).with_context(|| format!("the firmware tables need '{net}' in the board's [[input.analog]]"))?;
@@ -170,7 +245,8 @@ fn sensors(cfg: &RunConfig, base: &Path, board: &Board, d: &EngineData) -> anyho
         battery: supply("VBATT_SNS", (5.5, 18.0))?,
         sensor_supply: supply("SENS5V_SNS", (4.5, 5.5))?,
         map: sensor(&s.map, 1.0, 0.0)?,
-        tps: sensor(&s.tps1, 100.0 / (90.0 - d.air.throttle_closed_deg), 5.0)?,
+        tps: sensor(&s.tps1, 100.0 / (90.0 - d.air.throttle_closed_deg), if cfg.engine.as_ref().is_some_and(|e| e.dbw.is_some()) { 1.0 } else { 5.0 })?,
+        pedal: sensor(&s.pps1, 1.0, 5.0)?,
         clt: sensor(&s.clt, 1.0, 100.0)?,
         iat: sensor(&s.iat, 1.0, 100.0)?,
         map_window_deg: 720.0 / d.geometry.cylinders as f32,
@@ -178,4 +254,25 @@ fn sensors(cfg: &RunConfig, base: &Path, board: &Board, d: &EngineData) -> anyho
         fallback_clt_c: 80.0,
         fallback_iat_c: 30.0,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Best sparks from sweeps of the bench engines on the dyno (steps of 4 deg): rpm, kPa, deg BTDC.
+    #[test]
+    fn the_spark_table_is_near_best_torque_at_part_load() {
+        for (engine, best) in [
+            ("ford_bob", [(800.0, 26.0, 24.0), (800.0, 36.0, 20.0), (1500.0, 40.0, 24.0), (1500.0, 55.0, 20.0), (2000.0, 36.0, 28.0)]),
+            ("gm_ls1", [(800.0, 27.0, 40.0), (1500.0, 29.0, 36.0), (1500.0, 38.0, 28.0), (2000.0, 26.0, 40.0), (3000.0, 101.0, 24.0)]),
+            ("mazda_bp4w", [(800.0, 30.0, 20.0), (800.0, 40.0, 16.0), (1500.0, 43.0, 20.0), (1500.0, 59.0, 20.0), (2000.0, 38.0, 24.0)]),
+        ] {
+            let d = EngineData::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("engines/{engine}.toml"))).unwrap();
+            for (rpm, kpa, deg) in best {
+                let ours = road_spark(&d, rpm, kpa);
+                assert!((ours - deg).abs() <= 4.5, "{engine} {rpm} rpm {kpa} kPa: {ours:.1} against {deg}");
+            }
+        }
+    }
 }

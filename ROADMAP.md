@@ -42,7 +42,8 @@ Steps from the architecture design. Each one leaves every bench test passing.
 | 1b. An edge either fires or is withdrawn, and both sides know which: a compare slot stays taken until then (`slots` in `crates/core`) | done in tests |
 | 2. (After 4, no dev board yet) The same on a dev board: spark jitter (target 2 us), longest run times (Angle 20 us; Control 300 us, 500 us with interruptions), flash CRC check of a torn slot | planned |
 | 3. Move the decoder, scheduler, sensors, tables and fuel film into it. The bench's engines now run on the whole structure, with results as before | done on the bench |
-| 4. Idle as the first feature, then overrun cut. A draft of idle exists and is rewritten as a request | planned |
+| 4. Idle as the first feature (`docs/firmware/2026-12-29-idle-design.md`) | done on the bench |
+| 4b. Overrun fuel cut | next |
 | 5. Settings schema, tuning link and storage | planned |
 | 6. Throttle monitor, before any electronic throttle runs on an engine | planned |
 
@@ -81,8 +82,8 @@ Steps from the architecture design. Each one leaves every bench test passing.
 |---|---|---|
 | Onboard wideband (LSU 4.9 behind an L9780) heater and pump control, Ri temperature loop. Bench: heater off until the engine runs, V_eff ≤ 2 V until the pipe is past the dew point, then 8.5 V + 0.4 V/s to the operating point (Bosch TPI §1.6); end the condensation phase from an exhaust-heat model, not a fixed time (at idle a fixed 60 s fails once the pipe needs a quarter of its estimated spread more heat than typical); close the heater loop on the temperature read from Ri through the Bosch curve, not on Ri itself (Ri is too flat when hot for a fixed gain); set the heater on-time under the target by the L9780's measurement freeze (keep ITPT/CBT/ISPT short); clean current only once warm, STGINRC after it applies; read λ from the SPI FV conversion; STGRC also sets in rich-to-lean steps, so confirm it with RCIMP1 | L9780 on SPI, heater output | planned |
 | Closed-loop fuelling (per bank where available) | wideband (+ CAN widebands) | planned |
-| Idle control (via DBW): torque reserve, so spark can add torque as well as remove it | DBW, the structure above | planned |
-| DBW position control: PID + feed-forward bias table | DBW H-bridge, dual TPS, dual pedal | planned |
+| Idle control (via DBW): torque reserve, so spark can add torque as well as remove it. Still to come: loads that announce themselves, trim kept over a restart | DBW, the structure above | done on the bench |
+| DBW position control: PID + feed-forward for the springs. One track each for pedal and throttle so far; not for a real engine before the monitor | DBW H-bridge, dual TPS, dual pedal | on the bench |
 | DBW sensor disagreement response (TPS track vs track, pedal track vs track): throttle to limp within a bounded time; bench check to add with this item | DBW, dual TPS, dual pedal | planned |
 | DBW calibration: per-throttle-body defaults, auto-cal (end-stops, spring rest position), optional step-response auto-tune; **safety limits not tunable** (sensor disagreement, limp-home, max error cut-off) | DBW | planned |
 | DBW request-led transients: schedule wall-wetting enrichment with the throttle command, shape opening rate to what fuelling can follow, pre-set ignition for the new load, pre-empt boost | DBW | planned |
@@ -158,3 +159,4 @@ Steps from the architecture design. Each one leaves every bench test passing.
 - 2026-12-29: architecture skeleton on the bench: teeth in, one spark out, one feature, through every priority.
 - 2026-12-29: edges that fire while they are being withdrawn: found leaving a coil on unnoticed, fixed, and tested by letting them.
 - 2026-12-29: every cylinder, the sensors, tables and fuel film run in the structure; the one-cylinder skeleton is gone.
+- 2026-12-29: idle control and the electronic throttle, as requests for torque; on the bench, burn angles that depend on the charge.

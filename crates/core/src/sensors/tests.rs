@@ -26,6 +26,7 @@ pub fn cfg() -> SensorsConfig {
         battery: SupplyConfig { ch: id("VBATT_SNS"), fe: FrontEnd { series_ohm: 56e3, shunt_ohm: Some(10e3), pull_up_ohm: None }, valid: (5.0, 18.0) },
         sensor_supply: SupplyConfig { ch: id("SENS5V_SNS"), fe: FrontEnd { series_ohm: 10e3, shunt_ohm: Some(10e3), pull_up_ohm: None }, valid: (4.5, 5.5) },
         map: Some(SensorConfig { ch: id("AN1"), fe: PLAIN, transfer: Transfer::Linear { min: 10.0, at_min_v: 0.0, max: 105.0, at_max_v: 5.0 }, valid: (0.2, 4.94), smooth_ms: 0.0 }),
+        pedal: Some(SensorConfig { ch: id("AN5"), fe: PLAIN, transfer: Transfer::Linear { min: 0.0, at_min_v: 0.8, max: 100.0, at_max_v: 4.2 }, valid: (0.55, 4.45), smooth_ms: 0.0 }),
         tps: Some(SensorConfig { ch: id("AN4"), fe: PLAIN, transfer: Transfer::Linear { min: 0.0, at_min_v: 0.5, max: 100.0, at_max_v: 4.5 }, valid: (0.25, 4.75), smooth_ms: 0.0 }),
         clt: temp("AN2"), iat: temp("AN3"), map_window_deg: 120.0, fallback_v: 13.5, fallback_clt_c: 80.0, fallback_iat_c: 30.0,
     }
@@ -49,6 +50,7 @@ fn hal(vs: f32) -> Hal {
     set("VBATT_SNS", counts(13.0, cfg().battery.fe));
     set("AN1", counts(2.5 * vs / 5.0, PLAIN));
     set("AN4", counts(2.5 * vs / 5.0, PLAIN));
+    set("AN5", counts(1.65 * vs / 5.0, PLAIN));
     set("AN2", counts(ntc_volts(332.0, vs), PULLED));
     set("AN3", counts(ntc_volts(3520.0, vs), PULLED));
     h
@@ -73,7 +75,9 @@ fn a_broken_wire_is_reported_once_and_replaced() {
         let (mut s, mut h) = (Sensors::new(cfg()), hal(5.0));
         let before = run(&mut s, &mut h, 200);
         h.adc[id(net).0 as usize] = counts;
-        assert_eq!(run(&mut s, &mut h, 40), before, "{net}: the last good value stands meanwhile");
+        let held = run(&mut s, &mut h, 40);
+        assert_eq!(held.tps_suspect, net == "AN4");
+        assert_eq!(Readings { tps_suspect: false, ..held }, before, "{net}: the last good value stands meanwhile");
         assert!(h.faults.is_empty());
         let r = run(&mut s, &mut h, 1000);
         assert_eq!(h.faults, [net]);

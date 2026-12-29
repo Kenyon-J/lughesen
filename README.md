@@ -73,19 +73,22 @@ On the virtual bench, with a Ford 2.9 V6, a GM LS1 and a Mazda BP-4W:
 | | Result |
 |---|---|
 | Finding the crank position from rest | within 2.2 turns of the crank on 36-1, 60-2, 36-2 and 24-1 wheels with an ideal sensor |
-| Spark against the engine's true angle, through cranking and running | 99 % within 0.12° on the worst engine; 1 of 4,733 more than 0.5° out |
-| Mixture at warm idle, target λ 1 | 1.005–1.008; 0.946–1.073 with every part at the edge of its tolerance |
-| Starting from −20 to 100 °C, given the extra air a cold engine needs | all run, at most 5 misfires |
+| Spark against the engine's true angle, through cranking and running | 99 % within 0.22° on the worst engine; 5 of 5,800 more than 0.5° out, none more than 0.7° |
+| Idle speed, −20 to 90 °C, every part at the edge of its tolerance | within 5 rpm of the target on average, 45 cases ([cold ones without the fuel film](docs/firmware/2026-12-29-idle-design.md#6-limits)) |
+| A 10 Nm load it was not told about | dips to no less than 75 % of idle speed, and recovers |
+| Mixture at warm idle, target λ 1 | 1.000–1.004; 0.947–1.063 with every part at the edge of its tolerance |
+| Starting from −20 to 100 °C, typical parts | all run; no misfires at 50 °C and above, at most 12 at −20 °C |
 
 Also there: sensors with range checks and fallbacks, fuel, spark and dwell tables, and compensation for fuel left on the
 port walls.
 
-All of it runs in the structure described above, with one feature so far. The next is idle control: the first that has to
-hold an engine rather than nudge it.
+All of it runs in the structure described above, with three features so far: [idle control](docs/firmware/2026-12-29-idle-design.md),
+the driver's pedal, and a late spark while cranking. Idle moves an electronic throttle and holds some torque back in the spark, so
+that a load meets an engine that can answer within one firing. Overrun fuel cut comes next.
 
-**Not there yet:** idle and closed-loop fuel control, knock response, electronic throttle and its safety monitor, a tuning
-link, saved tunes, and the hardware layer for the microcontroller. The [roadmap](ROADMAP.md) has the full list, the order
-and what each item depends on.
+**Not there yet:** closed-loop fuel control, knock response, a tuning link, saved tunes, the hardware layer for the
+microcontroller, and the electronic throttle's safety monitor: no real engine may run on that throttle without it. The
+[roadmap](ROADMAP.md) has the full list, the order and what each item depends on.
 
 ## Try it
 
@@ -100,13 +103,13 @@ cargo test --release
 Start an engine:
 
 ```sh
-cargo run --release -p lughesen-sim -- crates/sim/examples/bob_tables.toml --out sim-out
+cargo run --release -p lughesen-sim -- crates/sim/examples/bob_idle.toml --out sim-out
 ```
 
-26 seconds of engine take about one second. The bench prints a verdict and writes every firing, pulse and pressure to
-`sim-out` as CSV. This run currently **fails one check of 23**: just after the start flare, some injections are too short for the
-injector to meter well. That is a true finding, so the check stays. `v8_6000.toml` and `bob_3000.toml` run a fixed plan and
-pass.
+It starts, idles, takes a load, gets a stab at the pedal and settles again: 20 seconds of engine in about one. The bench
+prints a verdict and writes every firing, pulse and pressure to `sim-out` as CSV. This run currently **fails one check of
+23**: while the speed falls after the start and after the pedal, some injections are too short for the injector to meter
+well. That is a true finding, so the check stays. `v8_6000.toml` and `bob_3000.toml` run a fixed plan and pass.
 
 [The bench guide](docs/bench/README.md) covers its engines, sensors, faults, tolerance sweeps and output files.
 

@@ -1,5 +1,5 @@
 //! Hardware for unit tests.
-use lughesen_hal::{Adc, AnalogId, Level, Note, OutputId, OutputScheduler, ScheduleError, Slot, Telemetry, Ticks, Timebase, Watchdog};
+use lughesen_hal::{Adc, AnalogId, Level, Note, OutputId, OutputScheduler, Pwm, ScheduleError, Slot, Telemetry, Ticks, Timebase, Watchdog};
 
 /// Six compare slots on a 1 MHz clock; records every output edge.
 #[derive(Default)]
@@ -35,4 +35,5 @@ impl Adc for Hal {
     fn adc_vref(&self) -> f32 { 3.3 }
 }
 impl Telemetry for Hal { fn note(&mut self, _: Note) {} }
+impl Pwm for Hal { fn set_pwm(&mut self, _: OutputId, _: f32) {} }
 impl Watchdog for Hal { fn kick(&mut self) { self.kicks += 1; } }

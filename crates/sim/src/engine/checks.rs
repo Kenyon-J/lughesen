@@ -55,13 +55,17 @@ impl Check for EngineCheck {
 }
 
 /// Throttle checks: limp return after the bridge is cut, tracking against the target, motor current, ITB bank balance.
-pub struct ThrottleCheck { t: Tally, kind: TKind, s: [SignalId; 5], angle: f64, target: f64, limp: f64, imax: f64,
+pub struct ThrottleCheck { t: Tally, kind: TKind, s: [SignalId; 5], angle: f64, target: f64, fw_target: bool, limp: f64, imax: f64,
     pending: Option<Time>, err_from: Option<Time>, over: bool, hist: std::collections::VecDeque<f64> }
 
 #[derive(Clone, Copy)]
 enum TKind { Limp, Track, Current, Bank }
 
 impl Observer for ThrottleCheck {
+    /// The firmware's own target, once it states one, replaces the profile's.
+    fn on_note(&mut self, _: Time, n: &lughesen_hal::Note, _: &Ctx) {
+        if let lughesen_hal::Note::ThrottleTarget { deg } = n { (self.target, self.fw_target) = (*deg as f64, true); }
+    }
     fn on_change(&mut self, c: &Change, _: &Ctx) {
         let [angle, target, off, i, bank] = self.s;
         match self.kind {
@@ -82,7 +86,7 @@ impl Observer for ThrottleCheck {
             }
             TKind::Track => {
                 if c.id == angle { self.angle = c.value; }
-                if c.id == target { self.target = c.value; }
+                if c.id == target && !self.fw_target { self.target = c.value; }
                 if c.id == angle || c.id == target {
                     if (self.angle - self.target).abs() > 2.0 {
                         let from = *self.err_from.get_or_insert(c.t);
@@ -143,7 +147,7 @@ pub fn throttle_checks(bus: &mut Bus) -> Vec<Box<dyn Check>> {
     [("throttle_limp_return", TKind::Limp), ("dbw_tracking", TKind::Track), ("bridge_current", TKind::Current), ("bank_imbalance", TKind::Bank)]
         .into_iter()
         .map(|(name, kind)| -> Box<dyn Check> {
-            Box::new(ThrottleCheck { t: Tally { name, count: 0, first: None }, kind, s, angle: limp, target: 0.0, limp, imax,
+            Box::new(ThrottleCheck { t: Tally { name, count: 0, first: None }, kind, s, angle: limp, target: 0.0, fw_target: false, limp, imax,
                 pending: None, err_from: None, over: false, hist: Default::default() })
         })
         .collect()

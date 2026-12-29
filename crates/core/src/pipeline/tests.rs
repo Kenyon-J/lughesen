@@ -19,7 +19,7 @@ fn flow_accepts_only_every_stage_once_in_order() {
 #[test]
 fn limits_hold_whatever_was_decided() {
     use EngineState::*;
-    let spark = |spark_btdc, state, was| limit(&Decision { spark_btdc, spark_by: None }, &Facts { state, ..Facts::default() }, was);
+    let spark = |spark_btdc, state, was| limit(&Decision { spark_btdc, ..Decision::default() }, &Facts { state, ..Facts::default() }, was);
     assert_eq!(spark(20.0, Running, 20.0), 20.0);
     assert_eq!(spark(90.0, Running, 45.0), 45.0);
     assert_eq!(spark(f32::NEG_INFINITY, Running, 20.0), -10.0, "later at once");

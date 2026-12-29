@@ -57,12 +57,15 @@ impl Film {
     /// injection to intake valve closing.
     pub fn compensate(&self, i: usize, want_mg: f32, cycle_s: f32, lead: f32) -> f32 {
         let cycles = (cycle_s / self.dry_s).min(4.0);
-        // evaporated between the last intake valve closing and the next, from what is on the wall now
-        let wall = self.wall_mg.get(i).copied().unwrap_or(0.0);
-        let from_wall = wall * (libm::expf((1.0 - lead) * cycles) - libm::expf(-lead * cycles));
-        let from_wall = from_wall.min(self.most * want_mg);
+        let from_wall = self.from_wall(i, cycle_s, lead).min(self.most * want_mg);
         let stuck = (self.stick * libm::expf(-lead * cycles)).min(MAX_STUCK);
         ((want_mg - from_wall) / (1.0 - stuck)).max(0.0)
+    }
+
+    /// What the wall gives the next charge of cylinder `i`: evaporated between the last intake valve closing and the next.
+    pub fn from_wall(&self, i: usize, cycle_s: f32, lead: f32) -> f32 {
+        let cycles = (cycle_s / self.dry_s).min(4.0);
+        self.wall_mg(i) * (libm::expf((1.0 - lead) * cycles) - libm::expf(-lead * cycles))
     }
 
     pub fn wall_mg(&self, i: usize) -> f32 { self.wall_mg.get(i).copied().unwrap_or(0.0) }
