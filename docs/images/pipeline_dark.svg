@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 420" width="840" height="420" text-anchor="middle" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif">
+<defs><marker id="tip" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#338ced"/></marker></defs>
+<rect x="10" y="10" width="300" height="64" rx="8" fill="#262626" stroke="#4a4a4a" stroke-width="1.5"/><text x="160.0" y="37" font-size="18" font-weight="600" fill="#efefef">Ask</text><text x="160.0" y="59" font-size="15" fill="#a6a6a6">what would each feature like?</text>
+<rect x="10" y="122" width="300" height="64" rx="8" fill="#262626" stroke="#4a4a4a" stroke-width="1.5"/><text x="160.0" y="149" font-size="18" font-weight="600" fill="#efefef">Judge</text><text x="160.0" y="171" font-size="15" fill="#a6a6a6">what is true about the engine?</text>
+<rect x="10" y="234" width="300" height="64" rx="8" fill="#262626" stroke="#4a4a4a" stroke-width="1.5"/><text x="160.0" y="261" font-size="18" font-weight="600" fill="#efefef">Sense</text><text x="160.0" y="283" font-size="15" fill="#a6a6a6">read and check the signals</text>
+<rect x="10" y="346" width="300" height="64" rx="32" fill="none" stroke="#4a4a4a" stroke-width="1.5"/><text x="160.0" y="384" font-size="17" fill="#efefef">Teeth and sensors</text>
+<rect x="530" y="10" width="300" height="64" rx="8" fill="#262626" stroke="#4a4a4a" stroke-width="1.5"/><text x="680.0" y="37" font-size="18" font-weight="600" fill="#efefef">Decide</text><text x="680.0" y="59" font-size="15" fill="#a6a6a6">weigh the requests, once</text>
+<rect x="530" y="122" width="300" height="64" rx="8" fill="#262626" stroke="#4a4a4a" stroke-width="1.5"/><text x="680.0" y="149" font-size="18" font-weight="600" fill="#efefef">Limit</text><text x="680.0" y="171" font-size="15" fill="#a6a6a6">keep it within safe bounds</text>
+<rect x="530" y="234" width="300" height="64" rx="8" fill="#262626" stroke="#4a4a4a" stroke-width="1.5"/><text x="680.0" y="261" font-size="18" font-weight="600" fill="#efefef">Act</text><text x="680.0" y="283" font-size="15" fill="#a6a6a6">plan every spark and injection</text>
+<rect x="530" y="346" width="300" height="64" rx="32" fill="none" stroke="#4a4a4a" stroke-width="1.5"/><text x="680.0" y="384" font-size="17" fill="#efefef">Coils, injectors, throttle</text>
+<line x1="160.0" y1="119" x2="160.0" y2="80" stroke="#338ced" stroke-width="2.5" marker-end="url(#tip)"/>
+<line x1="680.0" y1="77" x2="680.0" y2="116" stroke="#338ced" stroke-width="2.5" marker-end="url(#tip)"/>
+<line x1="160.0" y1="231" x2="160.0" y2="192" stroke="#338ced" stroke-width="2.5" marker-end="url(#tip)"/>
+<line x1="680.0" y1="189" x2="680.0" y2="228" stroke="#338ced" stroke-width="2.5" marker-end="url(#tip)"/>
+<line x1="160.0" y1="343" x2="160.0" y2="304" stroke="#338ced" stroke-width="2.5" marker-end="url(#tip)"/>
+<line x1="680.0" y1="301" x2="680.0" y2="340" stroke="#338ced" stroke-width="2.5" marker-end="url(#tip)"/>
+<line x1="313" y1="42.0" x2="524" y2="42.0" stroke="#338ced" stroke-width="2.5" marker-end="url(#tip)"/>
+<text x="420.0" y="30.0" font-size="16" font-weight="600" text-anchor="middle" fill="#338ced">requests</text>
+<text x="174.0" y="104" font-size="16" font-weight="600" text-anchor="start" fill="#338ced">facts</text>
+<text x="694.0" y="104" font-size="16" font-weight="600" text-anchor="start" fill="#338ced">one decision</text>
+</svg>

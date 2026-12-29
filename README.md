@@ -85,10 +85,10 @@ firmware is shaped like that question.
 
 **Facts flow up. Requests flow down. One place decides.**
 
-```mermaid
-flowchart LR
-    teeth([teeth, sensors]) --> Sense --> Judge -- facts --> Ask -- requests --> Decide -- one decision --> Limit -- plan --> Act --> out([coils, injectors, throttle])
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/pipeline_dark.svg">
+  <img alt="Two columns joined at the top. Going up on the left: teeth and sensors, Sense, Judge, then facts to Ask. Requests cross from Ask to Decide. Going down on the right: one decision from Decide to Limit, then Act, then coils, injectors and throttle." src="docs/images/pipeline_light.svg">
+</picture>
 
 * A **fact** is something believed about the engine, such as its speed or that the driver's foot is off the pedal.
 * A **request** is what one feature would like. Idle control asks for enough torque to keep the engine turning. A feature never
