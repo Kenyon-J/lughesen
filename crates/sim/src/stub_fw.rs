@@ -1,11 +1,11 @@
-//! The bench's firmware: the core's Edge and Angle parts, joined as on the MCU, under a stand-in for Control that has a
-//! fixed plan or the core's sensors and tables. Around them, fixtures the core does not have yet: watchdog kicks,
-//! readback-based fault detection, knock windows and the wideband driver.
+//! The bench's firmware: the core's parts, joined as on the MCU, with either its pipeline or a fixed plan in Control's
+//! place. Around them, fixtures the core does not have yet: readback-based fault detection, knock windows and the
+//! wideband driver.
 use crate::boardfile::Board;
 use lughesen_board::{self as lb, Level};
-use lughesen_core::{capture::Capture, control::Controller, decoder::{CamConfig, Decoder, DecoderConfig}, planner::{Planner, PlannerConfig},
-    scheduler::{Cylinder, MAX_CYLINDERS, Plan, Scheduler, SchedulerConfig}, sensors::Sensors, turn::TurnConfig,
-    wires::{PlanIn, PositionOut, Wires}};
+use lughesen_core::{capture::Capture, decoder::{CamConfig, Decoder, DecoderConfig}, pipeline::{Pipeline, PipelineConfig},
+    planner::{Planner, PlannerConfig}, scheduler::{Cylinder, MAX_CYLINDERS, Plan, Scheduler, SchedulerConfig}, turn::TurnConfig,
+    wires::Wires};
 use lughesen_hal::*;
 
 #[derive(Clone, Debug)]
@@ -70,17 +70,14 @@ impl StubConfig {
     }
 }
 
-/// The core's parts and Control's ends of the wires.
 struct Parts {
     capture: Capture<'static>,
     planner: Planner<'static>,
-    position: PositionOut<'static>,
-    plan: PlanIn<'static>,
-    /// Injections per cylinder already told to the tables.
-    injections: [u8; MAX_CYLINDERS],
+    /// None: the plan is fixed and nothing changes it.
+    pipeline: Option<Pipeline<'static>>,
 }
 
-pub(crate) fn supply_channel() -> AnalogId { AnalogId::find("SENS5V_SNS").expect("a sensor supply monitor") }
+fn supply_channel() -> AnalogId { AnalogId::find("SENS5V_SNS").expect("a sensor supply monitor") }
 
 pub struct StubFirmware {
     cfg: StubConfig,
@@ -92,7 +89,6 @@ pub struct StubFirmware {
     rb: Vec<OutputId>,
     /// Set at `init`; none for a wheel the decoder does not know (the plant is driven by the ideal ECU).
     parts: Option<Parts>,
-    tables: Option<(Sensors, Controller)>,
     ms: u32,
     mismatch: Vec<u8>,
     detected: Vec<bool>,
@@ -114,7 +110,6 @@ impl StubFirmware {
             cam: InputId::find("TRIG_CAM1"),
             rb: board.readback_order.iter().map(|&i| OutputId(board.outputs[i].id as u8)).collect(),
             parts: None,
-            tables: cfg.tune.as_ref().map(|t| (Sensors::new(t.sensors), Controller::new(t.cal).expect("a calibration the core accepts"))),
             ms: 0,
             mismatch: vec![0; 32],
             detected: vec![false; 32],
@@ -163,8 +158,8 @@ impl StubFirmware {
     /// The scheduler, once `init` has run.
     pub fn scheduler(&self) -> Option<&Scheduler> { self.parts.as_ref().map(|p| p.planner.scheduler()) }
 
-    /// The sensors and the table controller, when the run uses them.
-    pub fn tables(&self) -> Option<&(Sensors, Controller)> { self.tables.as_ref() }
+    /// The pipeline, once `init` has run and when the run uses it.
+    pub fn pipeline(&self) -> Option<&Pipeline<'static>> { self.parts.as_ref().and_then(|p| p.pipeline.as_ref()) }
 
     /// Edge priority, then Angle, which it wakes.
     fn edge<H: Hal>(&mut self, hal: &mut H, note: impl FnOnce(&mut Capture)) {
@@ -211,10 +206,16 @@ impl<H: Hal> Firmware<H> for StubFirmware {
             let turn = self.cfg.tune.as_ref().map_or(TurnConfig { window_deg: 720.0, map: None, sensor_supply: supply_channel() }, |t| t.sensors.turn());
             // one firmware per run, for the length of the run
             let ends = Box::leak(Box::<Wires>::default()).split();
-            let (position, mut plan) = ends.control;
-            plan.write([Plan { advance_deg: self.cfg.advance_deg as f32, dwell_ticks: ticks(self.cfg.dwell_us),
-                inj_end_btdc_deg: self.cfg.inj_end_btdc_deg as f32, inj_ticks: ticks(self.cfg.inj_us), fuel_mg: self.cfg.planned_fuel_mg }; MAX_CYLINDERS]);
-            self.parts = Some(Parts { capture: Capture::new(ends.edge), position, plan, injections: [0; MAX_CYLINDERS],
+            let kick_every = self.cfg.kick_every_ms as u8;
+            let pipeline = if let Some(t) = &self.cfg.tune {
+                Some(Pipeline::new(PipelineConfig { sensors: t.sensors, calibration: t.cal, kick_every }, ends.control).expect("a calibration the core accepts"))
+            } else {
+                let (_, mut plan) = ends.control;
+                plan.write([Plan { advance_deg: self.cfg.advance_deg as f32, dwell_ticks: ticks(self.cfg.dwell_us),
+                    inj_end_btdc_deg: self.cfg.inj_end_btdc_deg as f32, inj_ticks: ticks(self.cfg.inj_us), fuel_mg: self.cfg.planned_fuel_mg }; MAX_CYLINDERS]);
+                None
+            };
+            self.parts = Some(Parts { capture: Capture::new(ends.edge), pipeline,
                 planner: Planner::new(PlannerConfig { decoder, scheduler, turn }, &cyl, ends.angle).expect("a wheel and a schedule the core supports") });
         }
         for o in lb::INJ.iter().chain(&lb::IGN).chain(&lb::LS).chain(&lb::HS) {
@@ -242,24 +243,15 @@ impl<H: Hal> Firmware<H> for StubFirmware {
 
     fn on_tick(&mut self, hal: &mut H) {
         self.ms += 1;
-        if self.ms.is_multiple_of(self.cfg.kick_every_ms) {
+        // the pipeline earns its own kicks
+        if self.pipeline().is_none() && self.ms.is_multiple_of(self.cfg.kick_every_ms) {
             hal.kick();
         }
         if self.ms.is_multiple_of(self.cfg.readback_every_ms) {
             hal.start_readback();
         }
         if let Some(p) = &mut self.parts {
-            if let Some((sensors, ctl)) = &mut self.tables {
-                let expected = ctl.expected_map(&sensors.readings());
-                let position = p.position.read();
-                sensors.on_tick(hal, &position.turn, expected);
-                // before the new demand: the injections were made with the last one
-                let given = position.injections;
-                for i in (0..self.cfg.cylinders).filter(|&i| given[i] != p.injections[i]) { ctl.injected(i); }
-                p.injections = given;
-                ctl.on_tick(&sensors.readings());
-                p.plan.write(core::array::from_fn(|i| ctl.plan(i, hal.tick_hz())));
-            }
+            if let Some(pipeline) = &mut p.pipeline { pipeline.step(hal); }
             p.planner.run(hal);
         }
         // running: synced (the decoder drops sync when the teeth stop) and above cranking speed

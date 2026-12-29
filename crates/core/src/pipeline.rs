@@ -1,74 +1,67 @@
 //! Control priority: sense, judge, ask, decide, limit, act; then earn the watchdog. Design section 5.
-use crate::{features::Features, request::{Decision, decide}, scheduler::{MAX_CYLINDERS, Plan},
-    wires::{PlanIn, Position, PositionOut}};
-use lughesen_hal::Watchdog;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EngineState {
-    /// Not turning, or its position is not known.
-    Stopped,
-    Cranking,
-    Running,
-}
-
-/// What is believed true, this millisecond.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Facts {
-    pub state: EngineState,
-    pub rpm: f32,
-}
+use crate::{control::{Calibration, Controller}, facts::{EngineState, Facts}, features::Features, request::{Decision, decide},
+    scheduler::MAX_CYLINDERS, sensors::{Sensors, SensorsConfig}, wires::{PlanIn, PositionOut}};
+use lughesen_hal::{Adc, Telemetry, Timebase, Watchdog};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PipelineConfig {
-    /// Stands in for the spark table.
-    pub table_btdc: f32,
-    pub dwell_ticks: u32,
+    pub sensors: SensorsConfig,
+    pub calibration: Calibration,
     /// Good milliseconds in a row that earn one kick.
     pub kick_every: u8,
 }
 
-/// Faster than any starter.
-const RUNNING_RPM: f32 = 500.0;
-/// Slower than any idle.
-const CRANKING_RPM: f32 = 300.0;
 /// No table, feature or fault can move the spark outside this.
 const SPARK_BTDC: core::ops::RangeInclusive<f32> = -10.0..=45.0;
+/// How fast the spark may advance, degrees per ms: one moved past the crank in a single step would be lost.
+const ADVANCE_PER_MS: f32 = 0.5;
 
 pub struct Pipeline<'a> {
-    cfg: PipelineConfig,
     position: PositionOut<'a>,
     plan: PlanIn<'a>,
+    sensors: Sensors,
+    engine: Controller,
     features: Features,
     facts: Facts,
     decision: Decision,
+    /// The spark after its limits.
+    spark_btdc: f32,
+    /// What Angle had done by the last step.
+    injections: [u8; MAX_CYLINDERS],
     angle_runs: u32,
+    kick_every: u8,
     good_ms: u8,
 }
 
 impl<'a> Pipeline<'a> {
-    pub fn new(cfg: PipelineConfig, (position, plan): (PositionOut<'a>, PlanIn<'a>)) -> Self {
-        Pipeline { cfg, position, plan, features: Features::default(), facts: Facts { state: EngineState::Stopped, rpm: 0.0 },
-            decision: decide(cfg.table_btdc, []), angle_runs: 0, good_ms: 0 }
+    /// An error names what is wrong with the calibration.
+    pub fn new(cfg: PipelineConfig, (position, plan): (PositionOut<'a>, PlanIn<'a>)) -> Result<Self, &'static str> {
+        Ok(Pipeline { position, plan, sensors: Sensors::new(cfg.sensors), engine: Controller::new(cfg.calibration)?, features: Features::default(),
+            facts: Facts::default(), decision: decide(0.0, []), spark_btdc: 0.0, injections: [0; MAX_CYLINDERS], angle_runs: 0,
+            kick_every: cfg.kick_every, good_ms: 0 })
     }
 
-    pub fn facts(&self) -> Facts { self.facts }
+    pub fn facts(&self) -> &Facts { &self.facts }
     pub fn decision(&self) -> Decision { self.decision }
 
     /// One millisecond. Whoever calls this then wakes Angle.
-    pub fn step(&mut self, hal: &mut impl Watchdog) {
+    pub fn step<H: Adc + Telemetry + Timebase + Watchdog>(&mut self, hal: &mut H) {
         let mut flow = Flow::default();
 
         let position = self.position.read();
+        self.account_for(position.injections);
+        let expected_map = self.engine.expected_map(&self.sensors.readings());
+        self.sensors.on_tick(hal, &position.turn, expected_map);
         flow.pass(Stage::Sense);
-        self.facts = judge(self.facts.state, position);
+        self.facts = self.engine.judge(&self.sensors.readings());
         flow.pass(Stage::Judge);
         let requests = self.features.ask(&self.facts, &self.decision);
         flow.pass(Stage::Ask);
-        self.decision = decide(self.cfg.table_btdc, requests);
+        self.decision = decide(self.engine.propose().advance_deg, requests);
         flow.pass(Stage::Decide);
-        let plan = limit(self.decision, &self.facts, self.cfg.dwell_ticks);
+        self.spark_btdc = limit(&self.decision, &self.facts, self.spark_btdc);
         flow.pass(Stage::Limit);
-        self.plan.write([plan; MAX_CYLINDERS]);
+        self.plan.write(core::array::from_fn(|i| self.engine.plan(i, self.spark_btdc, hal.tick_hz())));
         flow.pass(Stage::Act);
 
         let angle_ran = position.runs != self.angle_runs;
@@ -76,34 +69,31 @@ impl<'a> Pipeline<'a> {
         self.serve_watchdog(hal, flow.complete() && angle_ran);
     }
 
+    /// Injections given since the last step. They were made to the last plan, so this comes before the next one.
+    fn account_for(&mut self, given: [u8; MAX_CYLINDERS]) {
+        for (i, _) in given.iter().zip(self.injections).enumerate().filter(|(_, (now, before))| *now != before) { self.engine.injected(i); }
+        self.injections = given;
+    }
+
     /// One bad millisecond and the count starts again; enough of them and the watchdog turns the outputs off.
     fn serve_watchdog(&mut self, hal: &mut impl Watchdog, good: bool) {
         self.good_ms = if good { self.good_ms + 1 } else { 0 };
-        if self.good_ms >= self.cfg.kick_every {
+        if self.good_ms >= self.kick_every {
             self.good_ms = 0;
             hal.kick();
         }
     }
 }
 
-/// JUDGE: what the snapshot means, given what the engine was doing.
-fn judge(was: EngineState, p: Position) -> Facts {
-    let state = match was {
-        _ if !p.phased => EngineState::Stopped,
-        EngineState::Running if p.rpm >= CRANKING_RPM => EngineState::Running,
-        _ if p.rpm >= RUNNING_RPM => EngineState::Running,
-        _ => EngineState::Cranking,
-    };
-    Facts { state, rpm: p.rpm }
-}
-
-/// LIMIT: the same decision or less.
-fn limit(d: Decision, facts: &Facts, dwell_ticks: u32) -> Plan {
-    let allowed = facts.state != EngineState::Stopped && !d.spark_btdc.is_nan();
-    Plan {
-        advance_deg: d.spark_btdc.clamp(*SPARK_BTDC.start(), *SPARK_BTDC.end()),
-        dwell_ticks: if allowed { dwell_ticks } else { 0 },
-        ..Plan::default()
+/// LIMIT: the spark that was decided, or later. `was_btdc`: the last one.
+fn limit(d: &Decision, facts: &Facts, was_btdc: f32) -> f32 {
+    let spark = d.spark_btdc.clamp(*SPARK_BTDC.start(), *SPARK_BTDC.end());
+    match facts.state {
+        EngineState::Stopped => 0.0,
+        EngineState::Cranking => spark,
+        // not `f32::min`, which would hide a spark that is not a number
+        EngineState::Running if spark > was_btdc + ADVANCE_PER_MS => was_btdc + ADVANCE_PER_MS,
+        EngineState::Running => spark,
     }
 }
 

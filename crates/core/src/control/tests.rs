@@ -9,7 +9,7 @@ fn flat<const X: usize, const Y: usize>(x0: f32, dx: f32, y0: f32, dy: f32, z: f
 const CLT: [f32; 8] = [-40.0, -20.0, 0.0, 20.0, 40.0, 60.0, 70.0, 90.0];
 const VOLTS: [f32; 8] = [6.0, 8.0, 10.0, 12.0, 13.0, 14.0, 15.0, 16.0];
 
-fn cal() -> Calibration {
+pub fn cal() -> Calibration {
     let mut advance = flat(500.0, 500.0, 20.0, 6.0, 20.0);
     advance.z[0] = [30.0; 16];
     let mut map_estimate = flat(500.0, 600.0, 0.0, 9.0, 40.0);
@@ -24,17 +24,24 @@ fn cal() -> Calibration {
         film: FilmCal { stick: curve(CLT, [0.0; 8]), dry_s: curve(CLT, [1.0; 8]), most_from_wall: curve(CLT, [1.0; 8]), rise_c: 0.0, rise_s: 1.0 }, dwell_ms: curve(VOLTS, [6.0, 3.8, 2.8, 2.2, 2.0, 1.8, 1.65, 1.5]),
         crank: curve(CLT, [4.0, 3.0, 2.0, 1.5, 1.3, 1.15, 1.1, 1.05]), after_start: curve(CLT, [0.5, 0.4, 0.3, 0.2, 0.1, 0.05, 0.05, 0.05]),
         after_start_s: 10.0, warm_up: curve(CLT, [1.7, 1.5, 1.35, 1.2, 1.1, 1.03, 1.0, 1.0]),
-        crank_advance_deg: 8.0, run_rpm: 400.0, crank_rpm: 200.0, flood_clear_pct: 90.0,
+        run_rpm: 400.0, crank_rpm: 200.0, flood_clear_pct: 90.0,
     }
 }
 
 fn warm() -> Readings { Readings { map_kpa: Some(50.0), tps_pct: Some(10.0), clt_c: 85.0, iat_c: 25.0, battery_v: 14.0, rpm: 2000.0 } }
 
-/// Run for `ms`; the last demand.
-fn hold(c: &mut Controller, r: Readings, ms: u32) -> Demand {
-    for _ in 0..ms { c.on_tick(&r); }
-    *c.demand()
+/// The facts and the demand of the last millisecond, side by side.
+#[derive(Debug, PartialEq)]
+struct Held { state: EngineState, map_kpa: f32, charge_c: f32, air_mg: f32, enrichment: f32, fuel_mg: f32, inj_ms: f32, advance_deg: f32, dwell_ms: f32 }
+
+fn hold(c: &mut Controller, r: Readings, ms: u32) -> Held {
+    for _ in 0..ms { c.judge(&r); c.propose(); }
+    let (f, d) = (c.facts, c.now);
+    Held { state: f.state, map_kpa: f.map_kpa, charge_c: f.charge_c, air_mg: f.air_mg, enrichment: d.enrichment, fuel_mg: d.fuel_mg,
+        inj_ms: d.inj_ms, advance_deg: d.advance_deg, dwell_ms: d.dwell_ms }
 }
+
+fn plan(c: &Controller, i: usize) -> Plan { c.plan(i, 20.0, 1_000_000) }
 
 fn close(a: f32, b: f32) { assert!((a / b - 1.0).abs() < 1e-3, "{a} against {b}"); }
 
@@ -42,15 +49,17 @@ fn close(a: f32, b: f32) { assert!((a / b - 1.0).abs() < 1e-3, "{a} against {b}"
 fn speed_density_by_hand() {
     let mut c = Controller::new(cal()).unwrap();
     let d = hold(&mut c, warm(), 11_000);
-    assert_eq!((d.state, d.enrichment, d.advance_deg), (State::Running, 1.0, 20.0));
+    assert_eq!((d.state, d.enrichment, d.advance_deg), (EngineState::Running, 1.0, 20.0));
     close(d.charge_c, 40.0);
     // 0.8 x 50 kPa x 500 cc at 313.15 K
     let air = 0.8 * 50e3 * 500e-6 / (287.05 * 313.15) * 1e6;
     close(d.air_mg, air);
     close(d.fuel_mg, air / 14.7);
     close(d.inj_ms, air / 14.7 / 4.0 + 0.55);
-    let p = c.plan(0, 1_000_000);
-    assert_eq!((p.dwell_ticks, p.inj_end_btdc_deg), (1800, 400.0));
+    let p = plan(&c, 0);
+    assert_eq!((p.advance_deg, p.dwell_ticks, p.inj_end_btdc_deg), (20.0, 1800, 400.0));
+    let none = c.plan(0, f32::NAN, 1_000_000);
+    assert_eq!((none.dwell_ticks, none.inj_ticks), (0, 0), "neither spark nor fuel");
     assert!(p.inj_ticks.abs_diff((d.inj_ms * 1000.0) as u32) <= 1);
 }
 
@@ -78,17 +87,17 @@ fn cranking_running_and_back() {
     let mut c = Controller::new(cal()).unwrap();
     let at = |rpm| Readings { rpm, clt_c: 20.0, ..warm() };
     let d = hold(&mut c, at(220.0), 100);
-    assert_eq!((d.state, d.enrichment, d.advance_deg), (State::Cranking, 1.5, 8.0));
+    assert_eq!((d.state, d.enrichment), (EngineState::Cranking, 1.5));
     let d = hold(&mut c, at(450.0), 1);
-    assert_eq!(d.state, State::Running);
+    assert_eq!(d.state, EngineState::Running);
     close(d.enrichment, 1.2 * 1.2);
-    assert!(d.advance_deg <= 8.5, "the advance grows in steps");
     let d = hold(&mut c, at(300.0), 5000);
-    assert_eq!((d.state, d.advance_deg), (State::Running, 20.0));
+    assert_eq!((d.state, d.advance_deg), (EngineState::Running, 20.0));
     close(d.enrichment, 1.2 * 1.1); // half the after-start time gone
     close(hold(&mut c, at(300.0), 6000).enrichment, 1.2);
-    assert_eq!(hold(&mut c, at(150.0), 1).state, State::Cranking);
-    assert_eq!(hold(&mut c, at(0.0), 1), Demand::default());
+    assert_eq!(hold(&mut c, at(150.0), 1).state, EngineState::Cranking);
+    assert_eq!(hold(&mut c, at(0.0), 1).state, EngineState::Stopped);
+    assert_eq!(c.now, Demand::default());
 }
 
 #[test]
@@ -97,7 +106,7 @@ fn flood_clear_stops_the_fuel_only_while_cranking() {
     let open = |rpm| Readings { rpm, tps_pct: Some(98.0), ..warm() };
     let d = hold(&mut c, open(220.0), 10);
     assert_eq!((d.inj_ms, d.fuel_mg), (0.0, 0.0));
-    assert!(d.dwell_ms > 0.0 && c.plan(0, 1_000_000).fuel_mg.is_none());
+    assert!(d.dwell_ms > 0.0 && plan(&c, 0).fuel_mg.is_none());
     assert!(hold(&mut c, open(500.0), 10).inj_ms > 0.0);
 }
 
@@ -152,11 +161,11 @@ fn an_opening_throttle_is_fuelled_for_the_air_to_come() {
     for ms in 0..1500 {
         let tps = 80.0 + 20.0 * ((ms as f32 - 1000.0) / 20.0).clamp(0.0, 1.0);
         p += (steady(tps) - p) / fill_ms;
-        used.push(c.on_tick(&Readings { tps_pct: Some(tps), map_kpa: Some(p), ..warm() }).map_kpa);
+        used.push(hold(&mut c, Readings { tps_pct: Some(tps), map_kpa: Some(p), ..warm() }, 1).map_kpa);
         truth.push(p);
     }
     // 280 degrees and the pulse at 2000 rpm
-    let lead = (280.0 / 12.0 + c.demand().inj_ms) as usize;
+    let lead = (280.0 / 12.0 + c.now.inj_ms) as usize;
     // from the moment the throttle is open: nothing can foresee the driver's foot
     let worst = |f: &dyn Fn(usize) -> f32| (1020..1400).map(|i| (f(i) / truth[i + lead] - 1.0).abs()).fold(0.0, f32::max);
     let (with, without) = (worst(&|i| used[i]), worst(&|i| truth[i]));
@@ -171,11 +180,11 @@ fn a_dry_wall_is_wetted_first() {
     k.film.stick = curve(CLT, [0.5; 8]);
     let mut c = Controller::new(k).unwrap();
     let want = hold(&mut c, warm(), 11_000).fuel_mg;
-    let first = c.plan(1, 1_000_000).fuel_mg.unwrap();
+    let first = plan(&c, 1).fuel_mg.unwrap();
     assert!(first > 1.8 * want, "{first} for {want}");
     // cylinder 1 is injected every 60 ms, cylinder 0 never
-    for ms in 0..24_000 { if ms % 60 == 0 { c.injected(1); } c.on_tick(&warm()); }
-    let p = |i| c.plan(i, 1_000_000).fuel_mg.unwrap();
+    for ms in 0..24_000 { if ms % 60 == 0 { c.injected(1); } c.judge(&warm()); c.propose(); }
+    let p = |i| plan(&c, i).fuel_mg.unwrap();
     assert!((p(1) / want - 1.0).abs() < 0.05 && p(0) == first, "{} for {want}", p(1));
 }
 

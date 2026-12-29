@@ -1,11 +1,10 @@
-//! From sensor values to what each cylinder should get: fuel mass, injector pulse, spark advance, dwell.
+//! The engine by its tables: what the readings mean (`judge`), what the tables want (`propose`), and the pulses that give
+//! it (`plan`). The pipeline calls them in that order.
 //! Design: docs/firmware/2026-12-29-tables-design.md.
-use crate::{film::{Film, FilmCal}, scheduler::Plan, sensors::Readings, table::{Curve, Table}};
+use crate::{facts::{EngineState, Facts}, film::{Film, FilmCal}, scheduler::Plan, sensors::Readings, table::{Curve, Table}};
 
 /// Gas constant of air, J/(kg K).
 const R_AIR: f32 = 287.05;
-/// How fast the advance may grow, degrees per ms: a spark moved past the crank in one step would be lost.
-const ADVANCE_PER_MS: f32 = 0.5;
 /// The engine must have stood still this long before the manifold is taken to be at atmospheric pressure.
 const BARO_SETTLE_MS: u16 = 1000;
 
@@ -75,7 +74,6 @@ pub struct Calibration {
     pub after_start: Curve<8>,
     pub after_start_s: f32,
     pub warm_up: Curve<8>,
-    pub crank_advance_deg: f32,
     /// Running above `run_rpm`, cranking again below `crank_rpm`.
     pub run_rpm: f32,
     pub crank_rpm: f32,
@@ -103,7 +101,6 @@ impl Calibration {
             (self.dwell_ms.valid(0.0, 20.0), "dwell"),
             (self.crank.valid(0.0, 10.0) && self.warm_up.valid(0.0, 5.0) && self.after_start.valid(0.0, 5.0), "enrichment"),
             (self.after_start_s > 0.0, "after-start time"),
-            (self.crank_advance_deg >= -20.0 && self.crank_advance_deg <= 40.0, "cranking advance"),
             (self.crank_rpm > 0.0 && self.run_rpm > self.crank_rpm, "cranking speeds"),
             (self.flood_clear_pct > 0.0, "flood clear"),
         ];
@@ -111,16 +108,9 @@ impl Calibration {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum State { #[default] Stopped, Cranking, Running }
-
-/// What one cylinder gets, and how it came about.
+/// What the tables want for one cylinder. All zero when the engine is stopped.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Demand {
-    pub state: State,
-    pub map_kpa: f32,
-    pub charge_c: f32,
-    pub air_mg: f32,
     /// Target from the table, before enrichment.
     pub lambda: f32,
     pub enrichment: f32,
@@ -134,6 +124,8 @@ pub struct Demand {
 
 pub struct Controller {
     cal: Calibration,
+    /// The last answers.
+    facts: Facts,
     now: Demand,
     since_start_s: f32,
     still_ms: u16,
@@ -149,7 +141,7 @@ pub struct Controller {
 impl Controller {
     pub fn new(cal: Calibration) -> Result<Self, &'static str> {
         if let Some(p) = cal.problem() { return Err(p); }
-        Ok(Controller { film: Film::new(cal.film), battery_v: 0.0, cycle_s: 1.0, cal, now: Demand::default(), since_start_s: 0.0, still_ms: 0, baro_kpa: 101.3, model_kpa: None })
+        Ok(Controller { film: Film::new(cal.film), battery_v: 0.0, cycle_s: 1.0, cal, facts: Facts::default(), now: Demand::default(), since_start_s: 0.0, still_ms: 0, baro_kpa: 101.3, model_kpa: None })
     }
 
     fn estimate(&self, rpm: f32, tps_pct: f32) -> f32 { self.cal.map_estimate.at(rpm, tps_pct) * self.baro_kpa / 101.3 }
@@ -159,54 +151,61 @@ impl Controller {
         r.tps_pct.filter(|_| r.rpm > 0.0).map(|t| self.estimate(r.rpm, t))
     }
 
-    pub fn demand(&self) -> &Demand { &self.now }
-
-    /// Every millisecond.
-    pub fn on_tick(&mut self, r: &Readings) -> &Demand {
-        self.film.on_tick(r.clt_c, self.now.state == State::Running);
+    /// JUDGE: every millisecond.
+    pub fn judge(&mut self, r: &Readings) -> Facts {
+        self.film.on_tick(r.clt_c, self.facts.state == EngineState::Running);
         let c = &self.cal;
         if r.rpm <= 0.0 {
             self.still_ms = self.still_ms.saturating_add(1);
             if self.still_ms >= BARO_SETTLE_MS && let Some(p) = r.map_kpa.filter(|p| (50.0..=110.0).contains(p)) { self.baro_kpa = p; }
-            (self.now, self.model_kpa) = (Demand::default(), None);
-            return &self.now;
+            (self.facts, self.model_kpa) = (Facts { readings: *r, ..Facts::default() }, None);
+            return self.facts;
         }
         self.still_ms = 0;
-        let state = match self.now.state {
-            State::Running if r.rpm >= c.crank_rpm => State::Running,
-            _ if r.rpm >= c.run_rpm => State::Running,
-            _ => State::Cranking,
+        let state = match self.facts.state {
+            EngineState::Running if r.rpm >= c.crank_rpm => EngineState::Running,
+            _ if r.rpm >= c.run_rpm => EngineState::Running,
+            _ => EngineState::Cranking,
         };
-        if state == State::Running && self.now.state != State::Running { self.since_start_s = 0.0; }
-        if state == State::Running { self.since_start_s += 1e-3; }
+        if state == EngineState::Running {
+            if self.facts.state != state { self.since_start_s = 0.0; }
+            self.since_start_s += 1e-3;
+        }
 
         let estimate = self.estimate(r.rpm, r.tps_pct.unwrap_or(c.fallback_tps_pct));
         let map = match c.load { LoadSource::ManifoldPressure => r.map_kpa.unwrap_or(estimate), LoadSource::Throttle => estimate };
         let map = (map + self.map_ahead(estimate, r, map)).clamp(5.0, map.max(self.baro_kpa));
         let c = &self.cal;
-        let flow_g_s = self.now.air_mg * 1e-3 * c.cylinders as f32 * r.rpm / 120.0;
+        let flow_g_s = self.facts.air_mg * 1e-3 * c.cylinders as f32 * r.rpm / 120.0;
         let charge_c = r.iat_c + c.coolant_share.at(flow_g_s) * (r.clt_c - r.iat_c);
         let air_mg = c.ve.at(r.rpm, map) * map * c.displacement_cc / (R_AIR * (charge_c + 273.15)) * 1e3;
-        let lambda = if state == State::Cranking { 1.0 } else { c.lambda.at(r.rpm, map) };
-        let enrichment = if state == State::Cranking {
+        self.facts = Facts { state, readings: *r, map_kpa: map, charge_c, air_mg };
+        self.facts
+    }
+
+    /// What the tables want, given the facts just judged.
+    pub fn propose(&mut self) -> Demand {
+        let (c, f, r) = (&self.cal, &self.facts, &self.facts.readings);
+        if f.state == EngineState::Stopped {
+            self.now = Demand::default();
+            return self.now;
+        }
+        let cranking = f.state == EngineState::Cranking;
+        let lambda = if cranking { 1.0 } else { c.lambda.at(r.rpm, f.map_kpa) };
+        let enrichment = if cranking {
             c.crank.at(r.clt_c)
         } else {
             let left = (1.0 - self.since_start_s / c.after_start_s).max(0.0);
             c.warm_up.at(r.clt_c) * (1.0 + c.after_start.at(r.clt_c) * left)
         };
-        let clearing = state == State::Cranking && r.tps_pct.is_some_and(|t| t > c.flood_clear_pct);
-        let fuel_mg = if clearing { 0.0 } else { air_mg / (c.stoich_afr * lambda) * enrichment };
+        let clearing = cranking && r.tps_pct.is_some_and(|t| t > c.flood_clear_pct);
+        let fuel_mg = if clearing { 0.0 } else { f.air_mg / (c.stoich_afr * lambda) * enrichment };
 
-        let table = c.advance.at(r.rpm, map);
-        let advance_deg = match state {
-            State::Running => table.min(self.now.advance_deg + ADVANCE_PER_MS),
-            _ => c.crank_advance_deg,
-        };
-        self.now = Demand { state, map_kpa: map, charge_c, air_mg, lambda, enrichment, fuel_mg, inj_ms: 0.0, advance_deg,
-            dwell_ms: c.dwell_ms.at(r.battery_v) };
         (self.battery_v, self.cycle_s) = (r.battery_v, 120.0 / r.rpm);
-        (self.now.inj_ms, self.now.fuel_mg) = self.pulse(fuel_mg);
-        &self.now
+        let (inj_ms, metered_mg) = self.pulse(fuel_mg);
+        self.now = Demand { lambda, enrichment, fuel_mg: metered_mg, inj_ms, advance_deg: c.advance.at(r.rpm, f.map_kpa),
+            dwell_ms: c.dwell_ms.at(r.battery_v) };
+        self.now
     }
 
     /// How much the manifold pressure will have changed by the time the next fuel's air is in the cylinder. Zero in steady
@@ -220,13 +219,13 @@ impl Controller {
         let lead_ms = (c.inj_end_btdc_deg - c.ivc_btdc_deg) / deg_per_ms + self.now.inj_ms;
         self.model_kpa = Some(model + (estimate - model) / (1.0 + fill_ms));
         // without a throttle signal there is nothing to look ahead with
-        if r.tps_pct.is_none() || self.now.state != State::Running { return 0.0; }
+        if r.tps_pct.is_none() || self.facts.state != EngineState::Running { return 0.0; }
         (estimate - model) * (1.0 - libm::expf(-lead_ms / fill_ms))
     }
 
     /// Pulse length, and the fuel it gives (more than asked for below the shortest metering pulse).
     fn pulse(&self, fuel_mg: f32) -> (f32, f32) {
-        let (map, battery_v) = (self.now.map_kpa, self.battery_v);
+        let (map, battery_v) = (self.facts.map_kpa, self.battery_v);
         let i = &self.cal.injector;
         if fuel_mg <= 0.0 { return (0.0, 0.0); }
         let dp = match i.pressure {
@@ -253,15 +252,17 @@ impl Controller {
         self.film.injected(i, mg);
     }
 
-    /// The present demand for the scheduler, for cylinder `i`.
-    pub fn plan(&self, i: usize, tick_hz: u32) -> Plan {
+    /// The present demand for the scheduler, for cylinder `i`, with the spark that was decided. Without a usable spark there
+    /// is no fuel either: it would leave unburned.
+    pub fn plan(&self, i: usize, spark_btdc: f32, tick_hz: u32) -> Plan {
+        if !spark_btdc.is_finite() { return Plan { inj_end_btdc_deg: self.cal.inj_end_btdc_deg, ..Plan::default() }; }
         let ticks = |ms: f32| (ms * 1e-3 * tick_hz as f32 + 0.5) as u32;
         let d = &self.now;
         let (inj_ms, mg) = if d.fuel_mg > 0.0 { self.injection(i) } else { (0.0, 0.0) };
-        Plan { advance_deg: d.advance_deg, dwell_ticks: ticks(d.dwell_ms), inj_end_btdc_deg: self.cal.inj_end_btdc_deg,
+        Plan { advance_deg: spark_btdc, dwell_ticks: ticks(d.dwell_ms), inj_end_btdc_deg: self.cal.inj_end_btdc_deg,
             inj_ticks: ticks(inj_ms), fuel_mg: (mg > 0.0).then_some(mg) }
     }
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

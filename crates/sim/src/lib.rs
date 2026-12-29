@@ -18,7 +18,6 @@ pub mod range;
 pub mod recorder;
 pub mod runner;
 pub mod sensor;
-pub mod skeleton_fw;
 pub mod stub_fw;
 pub mod stub_wb;
 pub mod time;

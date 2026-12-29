@@ -292,4 +292,4 @@ impl Sensors {
 fn in_range(v: f32, r: (f32, f32)) -> bool { v >= r.0 && v <= r.1 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

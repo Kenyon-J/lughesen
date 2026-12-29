@@ -1,7 +1,7 @@
 //! The skeleton whole: teeth in, sparks out, through every priority.
 use super::*;
-use crate::{capture::Capture, cross::interrupts::at_every_access, decoder::{CamConfig, DecoderConfig}, features::Features,
-    pipeline::{EngineState, Pipeline, PipelineConfig}, planner::{Planner, PlannerConfig}, request::Id,
+use crate::{capture::Capture, cross::interrupts::at_every_access, decoder::{CamConfig, DecoderConfig}, facts::EngineState, features::Features,
+    pipeline::{Pipeline, PipelineConfig}, planner::{Planner, PlannerConfig}, request::Id,
     scheduler::{Cylinder, SchedulerConfig}, test_hal::Hal};
 use lughesen_hal::OutputId;
 
@@ -13,7 +13,7 @@ fn everything_survives_the_crossing() {
     for e in [Event::Crank(Ticks(u32::MAX)), Event::Cam(Ticks(7)), Event::Fired(Slot(5))] {
         assert_eq!(Event::from_words(e.to_words()), e);
     }
-    let p = Position { rpm: 812.5, phased: true, runs: 9, injections: [1, 2, 3, 4, 5, 6, 7, 255],
+    let p = Position { runs: 9, injections: [1, 2, 3, 4, 5, 6, 7, 255],
         turn: Turn { teeth: 3, rpm: 800.0, map: None } };
     assert_eq!(Position::from_words(p.to_words()), p);
     let e: EnginePlan = core::array::from_fn(|i| Plan { advance_deg: i as f32 - 3.25, dwell_ticks: 3000 + i as u32, inj_end_btdc_deg: 400.0,
@@ -44,7 +44,8 @@ impl Rig {
         let cylinder = Cylinder { ign: ign(), inj: OutputId::find("INJ1_CMD").unwrap(), tdc_deg: 90.0 };
         Rig { hal: Hal::default(), capture: Capture::new(ends.edge),
             planner: Planner::new(PlannerConfig { decoder, scheduler, turn: crate::turn::TurnConfig { window_deg: 120.0, map: None, sensor_supply: lughesen_hal::AnalogId(0) } }, &[cylinder], ends.angle).unwrap(),
-            pipeline: Pipeline::new(PipelineConfig { table_btdc: 20.0, dwell_ticks: 3000, kick_every: 5 }, ends.control),
+            pipeline: Pipeline::new(PipelineConfig { sensors: crate::sensors::tests::cfg(),
+                calibration: crate::control::tests::cal(), kick_every: 5 }, ends.control).unwrap(),
             us_per_deg: 1e6 / (6.0 * rpm), teeth: 0, cams: 0 }
     }
 
@@ -94,10 +95,13 @@ fn assert_fires_at(sparks: &[f64], btdc: f64) {
 #[test]
 fn running_it_fires_where_the_table_says() {
     let mut r = Rig::new(3000.0);
+    // the spark comes up from TDC in steps
+    r.run(200, true);
+    let n = r.sparks().len();
     r.run(1000, true);
     let s = r.sparks();
-    assert!(s.len() >= 20, "{s:?}");
-    assert_fires_at(&s, 20.0);
+    assert!(s.len() >= n + 20, "{s:?}");
+    assert_fires_at(&s[n..], 20.0);
     assert_eq!(r.pipeline.decision().spark_by, None);
 }
 
@@ -107,7 +111,7 @@ fn cranking_it_fires_where_the_feature_asks_and_says_so() {
     r.run(4000, true);
     let s = r.sparks();
     assert!(s.len() >= 4, "{s:?}");
-    assert_fires_at(&s, 10.0);
+    assert_fires_at(&s, 8.0);
     assert_eq!(r.pipeline.decision().spark_by.map(|Id(i)| Features::NAMES[i as usize]), Some("cranking_spark"));
 }
 
@@ -141,11 +145,10 @@ fn lost_edges_turn_the_coil_off_and_the_position_is_found_again() {
     for _ in 0..EVENTS + 1 { r.capture.crank(Ticks(r.hal.now)); }
     r.planner.run(&mut r.hal);
     assert!(!r.coil_on());
-    r.pipeline.step(&mut r.hal);
-    assert_eq!(r.pipeline.facts().state, EngineState::Stopped);
     let n = r.sparks().len();
     r.run(500, true);
     let s = r.sparks();
+    // turning the coil off fired it, wherever the crank was; from then on every spark is in its place
     assert!(s.len() > n + 5);
     assert_fires_at(&s[n..], 20.0);
 }
@@ -167,7 +170,7 @@ fn control_decides_the_same_wherever_a_tooth_cuts_in() {
         (Box::new(isr), Box::new(move || {
             pipeline.step(&mut Hal::default());
             assert_eq!(pipeline.facts().state, EngineState::Running);
-            assert!((pipeline.facts().rpm - 3000.0).abs() < 10.0, "{:?}", pipeline.facts());
+            assert!((pipeline.facts().readings.rpm - 3000.0).abs() < 10.0, "{:?}", pipeline.facts());
             assert_eq!(pipeline.decision().spark_btdc, 20.0);
         }))
     });

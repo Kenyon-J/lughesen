@@ -1,6 +1,7 @@
 # Lughesen firmware architecture
 
-Date: 2026-12-29. Status: **accepted**, reviewed against the sources at the end. Built so far: step 1 of section 11.
+Date: 2026-12-29. Status: **accepted**, reviewed against the sources at the end. Built so far: steps 1 and 3 of section 11, on the
+bench. Step 2 waits for a dev board, so the timing targets of section 10 are unproven.
 
 ## 1. The idea
 

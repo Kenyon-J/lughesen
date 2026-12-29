@@ -19,7 +19,7 @@ fn ntc() -> Transfer {
     Transfer::Thermistor(core::array::from_fn(|i| pts[i.min(6)]))
 }
 
-fn cfg() -> SensorsConfig {
+pub fn cfg() -> SensorsConfig {
     let temp = |ch| Some(SensorConfig { ch: id(ch), fe: PULLED, transfer: ntc(), valid: (-39.0, 149.0), smooth_ms: 20.0 });
     SensorsConfig {
         adc_vref: 3.3,

@@ -1,6 +1,6 @@
 # Firmware core: sensors and fuel, spark and dwell tables (S4c) — design
 
-Date: 2026-12-29. `crates/core/src/{table,sensors,control}.rs`, feeding the scheduler. Everything runs once a millisecond;
+Date: 2026-12-29. `crates/core/src/{table,sensors,control}.rs`, called by the stages of `pipeline.rs`. Everything runs once a millisecond;
 manifold pressure and speed are also sampled at every tooth.
 
 **Since changed:** the fuel film compensation (2026-12-29-fuel-film-design.md) replaced the enrichment numbers, the shortest
@@ -41,7 +41,7 @@ steady running, so table errors do not matter there.
 
 ## 3. Spark and dwell
 
-Advance by speed and pressure, a fixed value while cranking. Around idle the advance falls as speed rises, so a dip in speed
+Advance by speed and pressure, held late while cranking by the feature `cranking_spark`. Around idle the advance falls as speed rises, so a dip in speed
 is answered with torque (Haltech's idle guide says the same). It may grow by 0.5° per ms at most: a spark moved past the
 crank in one step would be lost. Dwell by battery voltage, for 80 % of the coil's current limit.
 

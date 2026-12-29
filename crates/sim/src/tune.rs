@@ -137,7 +137,6 @@ fn calibration(d: &EngineData, inj: &InjectorSpec, coil: &CoilSpec, fuel: FuelSy
         after_start: curve(CLT, CLT.map(|t| need(t as f64) / hot(t) - 1.0 + 0.02)),
         after_start_s: 2.0 * film.rise_s as f32,
         warm_up: curve(CLT, CLT.map(hot)),
-        crank_advance_deg: 8.0,
         run_rpm: 400.0,
         crank_rpm: 200.0,
         flood_clear_pct: 90.0,

@@ -29,12 +29,9 @@ impl Words<2> for Event {
     }
 }
 
-/// What Angle knows of the crank.
+/// What Angle has seen and done.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Position {
-    pub rpm: f32,
-    /// The place in the engine cycle is known.
-    pub phased: bool,
     /// Counts Angle's runs, wrapping: a sign of life.
     pub runs: u32,
     /// Counts the injections given to each cylinder, wrapping. A count, so that none is missed or taken twice however
@@ -42,17 +39,17 @@ pub struct Position {
     pub injections: [u8; MAX_CYLINDERS],
     pub turn: Turn,
 }
-const POSITION_WORDS: usize = 10;
+const POSITION_WORDS: usize = 8;
 
 impl Words<POSITION_WORDS> for Position {
     fn to_words(self) -> [u32; POSITION_WORDS] {
         let [a, b, c, d, e, f, g, h] = self.injections;
         let [t0, t1, t2, t3, t4] = self.turn.to_words();
-        [self.rpm.to_bits(), self.phased as u32, self.runs, u32::from_le_bytes([a, b, c, d]), u32::from_le_bytes([e, f, g, h]), t0, t1, t2, t3, t4]
+        [self.runs, u32::from_le_bytes([a, b, c, d]), u32::from_le_bytes([e, f, g, h]), t0, t1, t2, t3, t4]
     }
-    fn from_words([rpm, phased, runs, low, high, t0, t1, t2, t3, t4]: [u32; POSITION_WORDS]) -> Self {
+    fn from_words([runs, low, high, t0, t1, t2, t3, t4]: [u32; POSITION_WORDS]) -> Self {
         let ([a, b, c, d], [e, f, g, h]) = (low.to_le_bytes(), high.to_le_bytes());
-        Position { rpm: f32::from_bits(rpm), phased: phased != 0, runs, injections: [a, b, c, d, e, f, g, h],
+        Position { runs, injections: [a, b, c, d, e, f, g, h],
             turn: Turn::from_words([t0, t1, t2, t3, t4]) }
     }
 }

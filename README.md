@@ -80,8 +80,8 @@ On the virtual bench, with a Ford 2.9 V6, a GM LS1 and a Mazda BP-4W:
 Also there: sensors with range checks and fallbacks, fuel, spark and dwell tables, and compensation for fuel left on the
 port walls.
 
-**In progress.** The parts above were written before the structure was. The structure itself runs end to end with one
-cylinder's spark and one feature; moving the rest into it is the current work.
+All of it runs in the structure described above, with one feature so far. The next is idle control: the first that has to
+hold an engine rather than nudge it.
 
 **Not there yet:** idle and closed-loop fuel control, knock response, electronic throttle and its safety monitor, a tuning
 link, saved tunes, and the hardware layer for the microcontroller. The [roadmap](ROADMAP.md) has the full list, the order
