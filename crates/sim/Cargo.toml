@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 lughesen-board.workspace = true
 lughesen-hal.workspace = true
+lughesen-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true

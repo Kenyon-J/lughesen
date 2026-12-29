@@ -254,8 +254,8 @@ fn returnless_flows_more_at_vacuum_return_does_not() {
 
 #[test]
 fn cold_crank_gives_weak_sparks() {
-    // Constant cranking-like speed: the S1 stub's simple gap detector cannot sync on real cranking ripple (a decoder
-    // job for the firmware core), and this test is about the coil and the supply.
+    // Constant cranking-like speed: this test is about the coil and the supply, so it leaves out cranking ripple
+    // (tests/decoder.rs covers that).
     let prof = |v: f64| format!("[[p]]\nat = \"0s\"\nthrottle_deg = 3.0\nload = {{ mode = \"speed_hold\", rpm = 250.0 }}\nvbat = {v}\n");
     let (s, _) = run_bob("crank6v", "1.5s", "", &prof(6.0), "dwell_us = 1500.0\ninj_us = 8000.0\n");
     assert!(!check(&s, "weak_spark").passed, "6 V, 1.5 ms dwell should be weak");

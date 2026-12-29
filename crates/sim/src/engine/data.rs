@@ -234,7 +234,7 @@ impl EngineData {
         let a0 = first_tooth_deg.rem_euclid(360.0);
         let rev0 = [a0, a0 + 360.0].into_iter().find(|x| { let d = (x - angle_deg).rem_euclid(720.0); d > 0.0 && d <= 360.0 }).unwrap();
         Ok(PlantInfo { cylinders: self.geometry.cylinders, tdc_deg: self.tdc_deg(), firing_order: self.geometry.firing_order.clone(), teeth: *teeth, missing: *missing,
-            rev0_tooth_deg: rev0, max_rpm: self.geometry.max_rpm })
+            rev0_tooth_deg: rev0, cam_deg: *angle_deg, max_rpm: self.geometry.max_rpm })
     }
 }
 

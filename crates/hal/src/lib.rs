@@ -87,6 +87,8 @@ pub enum Note {
     SensorFault { ch: AnalogId },
     /// Knock detected on a cylinder (cylinder number, as in the firing order), intensity on the firmware's own scale.
     Knock { cyl: u8, intensity: f32 },
+    /// Engine-cycle angle (0..720) the crank decoder reports at the time of the note.
+    CrankPosition { angle_deg: f32 },
     /// The measured lambda the firmware decoded from the wideband controller.
     Lambda { value: f32 },
 }

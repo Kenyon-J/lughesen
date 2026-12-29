@@ -3,7 +3,7 @@
 Firmware for Lughesen, a standalone 8-cylinder engine ECU on the STM32H743. Rust, `no_std`, Embassy. Plan and
 status: [ROADMAP.md](ROADMAP.md).
 
-Status: early. The board description, hardware abstraction and test bench are here; the engine core is next.
+Status: early. The board description, hardware abstraction and test bench are here; the firmware core has started with the crank decoder.
 
 ## Layout
 
@@ -11,6 +11,7 @@ Status: early. The board description, hardware abstraction and test bench are he
 |---|---|
 | `crates/board` | Board description: pins, alternate functions, ADC channels, output polarity, timer roles. Plain data, no HAL. |
 | `crates/hal` | The hardware abstraction the firmware core is written against (`no_std`). |
+| `crates/core` | The firmware core, hardware-independent (`no_std`). So far: the crank and cam decoder. |
 | `crates/sim` | Virtual engine bench: runs firmware against behavioural board and engine models, checks invariants, records runs. |
 | `docs/bench` | Bench designs, sources, validation results and known weak spots. |
 

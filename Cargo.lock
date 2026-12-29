@@ -72,6 +72,13 @@ name = "lughesen-board"
 version = "0.1.0"
 
 [[package]]
+name = "lughesen-core"
+version = "0.1.0"
+dependencies = [
+ "lughesen-hal",
+]
+
+[[package]]
 name = "lughesen-hal"
 version = "0.1.0"
 dependencies = [
@@ -84,6 +91,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "lughesen-board",
+ "lughesen-core",
  "lughesen-hal",
  "rand_chacha",
  "rayon",

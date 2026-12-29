@@ -1,0 +1,9 @@
+[package]
+name = "lughesen-core"
+version = "0.1.0"
+description = "Lughesen firmware core: engine position, scheduling and control, independent of the hardware"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lughesen-hal.workspace = true

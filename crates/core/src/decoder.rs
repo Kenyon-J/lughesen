@@ -1,0 +1,365 @@
+//! Crank and cam decoder: missing-tooth crank wheel plus one cam pulse per cycle.
+//! Design and the measurements behind it: docs/firmware/2026-12-29-crank-decoder-design.md.
+use lughesen_hal::Ticks;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CamConfig {
+    /// Engine-cycle angle of the cam pulse's active edge.
+    pub angle_deg: f32,
+    /// A pulse further than this from `angle_deg` is ignored (sensor tolerance, and the range of a variable cam).
+    pub tol_deg: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DecoderConfig {
+    /// Tooth positions on the wheel, the missing ones included (36 for a 36-1).
+    pub teeth: u16,
+    pub missing: u16,
+    /// Engine-cycle angle of the active edge of the first tooth after the gap (either revolution).
+    pub first_tooth_deg: f32,
+    pub cam: Option<CamConfig>,
+    /// Gaps in a row, correctly spaced, before a position is reported.
+    pub gaps_to_sync: u8,
+    /// Constant delay of the crank sensor and its input circuit.
+    pub sensor_delay_ticks: u32,
+    /// No crank edge for this long means the engine has stopped. At most 2^30.
+    pub stall_ticks: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfigError {
+    /// Fewer than four real teeth, or no gap.
+    Wheel,
+    /// An angle or a tolerance is not a number, or the tolerance is outside 0..180.
+    Angle,
+    /// `stall_ticks` is zero or above 2^30, `gaps_to_sync` is zero, or the sensor delay is not below the stall time.
+    Limits,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LossReason {
+    /// A gap where the tooth count expects a tooth.
+    UnexpectedGap,
+    /// No gap where the tooth count expects one.
+    MissingGap,
+    /// No crank edge within `stall_ticks`.
+    Stall,
+}
+
+/// What an edge or a tick changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    None,
+    /// In step with the wheel; `crank_deg` and `window` give positions whenever the tooth count is certain.
+    Synced,
+    /// A reported position is no longer valid: cancel what was scheduled from it.
+    Lost(LossReason),
+}
+
+/// The stretch from the last crank edge to the next, for scheduling.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ToothWindow {
+    /// When the tooth passed (sensor delay removed).
+    pub at: Ticks,
+    /// Engine-cycle angle of the tooth, 0..720.
+    pub angle_deg: f32,
+    /// Angle to the next tooth (wider in front of the gap).
+    pub span_deg: f32,
+    pub ticks_per_deg: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counters {
+    /// Losses of a reported position while turning (stalls excluded).
+    pub sync_losses: u16,
+    /// Cam pulses at an angle where none belongs.
+    pub cam_misplaced: u16,
+    /// Cam pulses that contradicted the known revolution.
+    pub cam_conflicts: u16,
+}
+
+/// The tooth count is in doubt: no position is reported until it is proven.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Hold {
+    None,
+    /// Until the next edge, whose gap test settles it.
+    Edge,
+    /// Until a gap turns up where the count puts it.
+    Gap,
+}
+
+pub struct Decoder {
+    cfg: DecoderConfig,
+    pitch: f32,
+    /// Real teeth per revolution.
+    real: u16,
+    last: Option<Ticks>,
+    /// The last three intervals, oldest first; 0 = not seen yet.
+    hist: [u32; 3],
+    /// Ticks per tooth pitch.
+    period: u32,
+    /// Consecutive good gaps; 0 = searching.
+    gaps: u8,
+    hold: Hold,
+    /// Teeth since the first tooth after the gap.
+    tooth: u16,
+    /// Revolution of the cycle (0 = the one `first_tooth_deg` names).
+    rev: Option<u8>,
+    /// Crank edges since a cam pulse that arrived while searching.
+    cam_edges_ago: Option<u16>,
+    revs_since_cam: u8,
+    counters: Counters,
+}
+
+fn bump(n: &mut u16) { *n = n.saturating_add(1); }
+
+/// Fold into 0..`m`. `core` has no float remainder that is always positive.
+fn wrap(a: f32, m: f32) -> f32 {
+    let r = a % m;
+    if r < 0.0 { r + m } else { r }
+}
+
+impl Decoder {
+    pub fn new(cfg: DecoderConfig) -> Result<Self, ConfigError> {
+        if cfg.missing == 0 || cfg.teeth > 1000 || cfg.missing >= cfg.teeth || cfg.teeth - cfg.missing < 4 {
+            return Err(ConfigError::Wheel);
+        }
+        let cam_ok = cfg.cam.is_none_or(|c| c.angle_deg.is_finite() && c.tol_deg > 0.0 && c.tol_deg < 180.0);
+        if !cfg.first_tooth_deg.is_finite() || !cam_ok {
+            return Err(ConfigError::Angle);
+        }
+        if cfg.gaps_to_sync == 0 || cfg.stall_ticks == 0 || cfg.stall_ticks > 1 << 30 || cfg.sensor_delay_ticks >= cfg.stall_ticks {
+            return Err(ConfigError::Limits);
+        }
+        Ok(Decoder { pitch: 360.0 / cfg.teeth as f32, real: cfg.teeth - cfg.missing, last: None, hist: [0; 3], period: 0,
+            gaps: 0, hold: Hold::None, tooth: 0, rev: None, cam_edges_ago: None, revs_since_cam: 0, counters: Counters::default(), cfg })
+    }
+
+    /// The middle of the last three intervals is a gap: B² > g·A·C.
+    fn is_gap(&self) -> bool {
+        let [a, b, c] = self.hist.map(u64::from);
+        // intervals are below 2^30 (`stall_ticks`), so B² and A·C fit; g goes on the other side of the division
+        a != 0 && b * b / (self.cfg.missing as u64 + 1) > a * c
+    }
+
+    /// Active edge of the crank sensor, captured at `at`.
+    pub fn on_crank_edge(&mut self, at: Ticks) -> Event {
+        let Some(last) = self.last else {
+            self.last = Some(at);
+            return Event::None;
+        };
+        let p = at.since(last);
+        if p == 0 {
+            return Event::None;
+        }
+        if p >= self.cfg.stall_ticks {
+            let e = self.stop();
+            self.last = Some(at);
+            return e;
+        }
+        self.last = Some(at);
+        self.hist = [self.hist[1], self.hist[2], p];
+        let expected = self.period;
+        self.period = p;
+        if let Some(n) = &mut self.cam_edges_ago {
+            *n = n.saturating_add(1);
+        }
+        let gap = self.is_gap();
+        if self.gaps == 0 {
+            if gap {
+                self.start_candidate();
+                return self.reached();
+            }
+            return Event::None;
+        }
+        self.tooth += 1;
+        if self.tooth == self.real {
+            self.tooth = 0;
+            self.period = p / (self.cfg.missing as u32 + 1);
+            self.rev = self.rev.map(|r| r ^ 1);
+            self.revs_since_cam = self.revs_since_cam.saturating_add(1);
+        }
+        self.judge(expected);
+        match (gap, self.tooth == 1) {
+            (false, false) => Event::None,
+            (true, true) => {
+                let before = self.gaps;
+                self.hold = self.hold_after_gap();
+                self.gaps = self.gaps.saturating_add(1);
+                if before < self.cfg.gaps_to_sync { self.reached() } else { Event::None }
+            }
+            (true, false) => {
+                let e = self.lose(LossReason::UnexpectedGap);
+                self.start_candidate();
+                e
+            }
+            (false, true) => self.lose(LossReason::MissingGap),
+        }
+    }
+
+    /// Compare the new tooth period with the one before. Off by more than √2 either way it is nearer to a dropped tooth
+    /// (2) or an extra edge (1/2) than to a steady tooth (1).
+    fn judge(&mut self, expected: u32) {
+        let (p2, e2) = (self.period as u64 * self.period as u64, expected as u64 * expected as u64);
+        let (long, short) = (p2 > 2 * e2, 2 * p2 < e2);
+        self.hold = match self.hold {
+            Hold::Gap => Hold::Gap,
+            // the gap itself is tested on the next edge
+            _ if self.tooth == 0 && (long || short) => Hold::Edge,
+            // a dropped tooth fails the gap test on the next edge; an extra edge may not
+            _ if long => Hold::Edge,
+            _ if short => Hold::Gap,
+            _ => Hold::None,
+        };
+    }
+
+    /// A gap was just found. If the interval after it is much longer than a tooth of that gap, the first tooth after the
+    /// gap may have been lost (VR conditioners do that), and the count may be one out: wait for a clean gap.
+    fn hold_after_gap(&self) -> Hold {
+        let e = self.hist[1] as u64 / (self.cfg.missing as u64 + 1);
+        let c = self.hist[2] as u64;
+        if c * c > 2 * e * e { Hold::Gap } else { Hold::None }
+    }
+
+    fn reached(&self) -> Event {
+        if self.synced() { Event::Synced } else { Event::None }
+    }
+
+    /// The edge just handled is the second tooth after a gap.
+    fn start_candidate(&mut self) {
+        self.gaps = 1;
+        self.hold = self.hold_after_gap();
+        self.tooth = 1;
+        self.rev = None;
+        self.revs_since_cam = 0;
+        // a cam pulse seen while searching lies between edges 1-n and 2-n, counted from the first tooth after the gap
+        let Some(n) = self.cam_edges_ago.take().map(i32::from) else { return };
+        let j = 1 - n;
+        if n == 0 || j < -(self.real as i32) {
+            return;
+        }
+        let rel = if j == -1 {
+            -self.pitch * (self.cfg.missing + 1) as f32 / 2.0
+        } else if j < 0 {
+            (self.real as i32 + j) as f32 * self.pitch - 360.0 + self.pitch / 2.0
+        } else {
+            self.pitch / 2.0
+        };
+        self.apply_cam(rel);
+    }
+
+    fn lose(&mut self, r: LossReason) -> Event {
+        let was = self.synced();
+        self.gaps = 0;
+        self.tooth = 0;
+        self.rev = None;
+        self.cam_edges_ago = None;
+        if !was {
+            return Event::None;
+        }
+        if r != LossReason::Stall {
+            bump(&mut self.counters.sync_losses);
+        }
+        Event::Lost(r)
+    }
+
+    fn stop(&mut self) -> Event {
+        let e = self.lose(LossReason::Stall);
+        self.last = None;
+        self.hist = [0; 3];
+        self.period = 0;
+        e
+    }
+
+    /// Active edge of the cam sensor, captured at `at`.
+    pub fn on_cam_edge(&mut self, at: Ticks) {
+        if self.cfg.cam.is_none() {
+            return;
+        }
+        if self.gaps == 0 {
+            self.cam_edges_ago = Some(0);
+            return;
+        }
+        self.apply_cam(self.tooth as f32 * self.pitch + self.since_tooth_deg(at));
+    }
+
+    /// A cam pulse at `rel` degrees from the first tooth of the current revolution (negative: before it).
+    fn apply_cam(&mut self, rel: f32) {
+        let Some(cam) = self.cfg.cam else { return };
+        let c = wrap(cam.angle_deg - self.cfg.first_tooth_deg, 720.0);
+        let (cam_rev, within) = if c >= 360.0 { (1, c - 360.0) } else { (0, c) };
+        // rel = within + 360 k + error, k one of -1, 0, 1 (-2 cannot pass the tolerance)
+        let Some(k) = [0i32, -1, 1].into_iter().find(|k| (rel - within - 360.0 * *k as f32).abs() <= cam.tol_deg) else {
+            bump(&mut self.counters.cam_misplaced);
+            return;
+        };
+        let rev = (cam_rev - k).rem_euclid(2) as u8;
+        self.revs_since_cam = 0;
+        if self.rev.is_some_and(|r| r != rev) {
+            bump(&mut self.counters.cam_conflicts);
+            self.rev = None;
+        } else {
+            self.rev = Some(rev);
+        }
+    }
+
+    /// Call at least every few milliseconds: notices that the engine has stopped.
+    pub fn on_tick(&mut self, now: Ticks) -> Event {
+        match self.last {
+            Some(l) if now.since(l) >= self.cfg.stall_ticks && now.is_ahead_of(l) => self.stop(),
+            _ => Event::None,
+        }
+    }
+
+    fn ticks_per_deg(&self) -> f32 { self.period as f32 / self.pitch }
+
+    fn since_tooth_deg(&self, now: Ticks) -> f32 {
+        // an edge captured while `now` was being read is not negative time
+        let d = self.last.filter(|l| now.is_ahead_of(*l)).map_or(0, |l| now.since(l));
+        if self.period == 0 { 0.0 } else { (d + self.cfg.sensor_delay_ticks) as f32 / self.ticks_per_deg() }
+    }
+
+    /// In step with the wheel. Positions may still be withheld for a moment, while the tooth count is in doubt.
+    pub fn synced(&self) -> bool { self.gaps >= self.cfg.gaps_to_sync }
+
+    fn certain(&self) -> bool { self.synced() && self.hold == Hold::None }
+
+    /// Crank position and the revolution of the cycle are known, and the tooth count is not in doubt.
+    pub fn phased(&self) -> bool { self.certain() && self.rev.is_some() }
+
+    /// Crank angle at `now`, 0..360 (the engine-cycle angle modulo one revolution).
+    pub fn crank_deg(&self, now: Ticks) -> Option<f32> {
+        self.certain().then(|| wrap(self.cfg.first_tooth_deg + self.tooth as f32 * self.pitch + self.since_tooth_deg(now), 360.0))
+    }
+
+    /// Engine-cycle angle at `now`, 0..720.
+    pub fn cycle_deg(&self, now: Ticks) -> Option<f32> {
+        let w = self.window()?;
+        Some(wrap(w.angle_deg + self.since_tooth_deg(now), 720.0))
+    }
+
+    /// The last tooth and the stretch to the next one, once phased.
+    pub fn window(&self) -> Option<ToothWindow> {
+        let (true, Some(rev), Some(last)) = (self.certain(), self.rev, self.last) else { return None };
+        let slots = if self.tooth + 1 == self.real { self.cfg.missing + 1 } else { 1 };
+        Some(ToothWindow {
+            at: Ticks(last.0.wrapping_sub(self.cfg.sensor_delay_ticks)),
+            angle_deg: wrap(self.cfg.first_tooth_deg + rev as f32 * 360.0 + self.tooth as f32 * self.pitch, 720.0),
+            span_deg: slots as f32 * self.pitch,
+            ticks_per_deg: self.ticks_per_deg(),
+        })
+    }
+
+    /// Engine speed over the last tooth (0 until synced).
+    pub fn rpm(&self, tick_hz: u32) -> f32 {
+        if !self.synced() || self.period == 0 { 0.0 } else { tick_hz as f32 / self.ticks_per_deg() / 6.0 }
+    }
+
+    /// Revolutions since the last accepted cam pulse; above 2 the cam signal is missing.
+    pub fn revs_since_cam(&self) -> u8 { self.revs_since_cam }
+
+    pub fn counters(&self) -> Counters { self.counters }
+}
+
+#[cfg(test)]
+mod tests;

@@ -21,6 +21,7 @@ pub struct CheckLimits {
     pub inj_min_pulse: Time,
     pub inj_max_duty: f64,
     pub spark_tol_deg: f64,
+    pub position_tol_deg: f64,
     pub fault_deadline: Time,
     pub fuel_tol: f64,
     pub sensor_fault_deadline: Time,
@@ -33,7 +34,7 @@ pub struct CheckLimits {
 impl Default for CheckLimits {
     fn default() -> Self {
         CheckLimits { dwell_min: Time::ms(1), dwell_max: Time::ms(8), inj_min_pulse: Time::us(500),
-            inj_max_duty: 0.9, spark_tol_deg: 0.5, fault_deadline: Time::ms(50), fuel_tol: 0.03,
+            inj_max_duty: 0.9, spark_tol_deg: 0.5, position_tol_deg: 2.0, fault_deadline: Time::ms(50), fuel_tol: 0.03,
             sensor_fault_deadline: Time::ms(100), knock_detect_bar: 1.0, knock_quiet_bar: 0.2, knock_false_rate: 0.01,
             wb: WbLimits::default() }
     }
@@ -286,6 +287,26 @@ impl Observer for SparkAngle {
     }
 }
 impl Check for SparkAngle { fn result(&self) -> CheckResult { self.t.result() } }
+
+// 6b -----------------------------------------------------------------------------------------------------------
+/// Every position the firmware's decoder reports, against the engine.
+pub struct CrankPosition { t: Tally, tol: f64 }
+
+impl CrankPosition {
+    pub fn new(lim: &CheckLimits) -> Self { CrankPosition { t: Tally::new("crank_position"), tol: lim.position_tol_deg } }
+}
+
+impl Observer for CrankPosition {
+    fn on_note(&mut self, t: Time, n: &Note, ctx: &Ctx) {
+        if let Note::CrankPosition { angle_deg } = n {
+            let e = angle_error(*angle_deg as f64, ctx.clock.angle_deg(t));
+            if e.is_nan() || e.abs() > self.tol {
+                self.t.hit(t, format!("decoder says {angle_deg:.1} deg, {e:+.2} from the crank"));
+            }
+        }
+    }
+}
+impl Check for CrankPosition { fn result(&self) -> CheckResult { self.t.result() } }
 
 // 7 ------------------------------------------------------------------------------------------------------------
 pub struct Scheduling { t: Tally }
@@ -616,6 +637,7 @@ pub fn standard_checks(board: &Board, bus: &mut Bus, lim: &CheckLimits) -> Vec<B
         Box::new(IgnitionDwell::new(board, bus, lim)),
         Box::new(InjectorPulse::new(board, bus, lim)),
         Box::new(SparkAngle::new(board, bus, lim)),
+        Box::new(CrankPosition::new(lim)),
         Box::new(Scheduling::new()),
         Box::new(FaultDetection::new(board, bus, lim)),
         Box::new(FuelAccuracy::new(bus, lim)),

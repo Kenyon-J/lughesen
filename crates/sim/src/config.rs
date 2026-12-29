@@ -227,6 +227,8 @@ pub struct CheckSpec {
     pub inj_min_pulse: String,
     pub inj_max_duty: f64,
     pub spark_tol_deg: f64,
+    /// Largest error of a reported crank position.
+    pub position_tol_deg: f64,
     pub fault_deadline: String,
     pub sensor_fault_deadline: String,
     /// Relative tolerance between planned and delivered fuel.
@@ -254,7 +256,7 @@ impl Default for CheckSpec {
     fn default() -> Self {
         let wb = crate::checks::WbLimits::default();
         CheckSpec { dwell_min: "1ms".into(), dwell_max: "8ms".into(), inj_min_pulse: "500us".into(),
-            inj_max_duty: 0.9, spark_tol_deg: 0.5, fault_deadline: "50ms".into(), fuel_tol: 0.03,
+            inj_max_duty: 0.9, spark_tol_deg: 0.5, position_tol_deg: 2.0, fault_deadline: "50ms".into(), fuel_tol: 0.03,
             sensor_fault_deadline: "100ms".into(), knock_detect_bar: 1.0, knock_quiet_bar: 0.2, knock_false_rate: 0.01,
             wb_shock_v: wb.shock_v, wb_start_v: wb.start_v, wb_ramp_v_per_s: wb.ramp_v_per_s, wb_max_v: wb.max_v,
             wb_cont_v: wb.cont_v, wb_cont_time: "30s".into(), wb_gas_c: wb.gas_c, wb_gas_max_c: wb.gas_max_c,
@@ -269,7 +271,7 @@ impl CheckSpec {
             dwell_max: dur(&self.dwell_max, "checks.dwell_max")?,
             inj_min_pulse: dur(&self.inj_min_pulse, "checks.inj_min_pulse")?,
             inj_max_duty: self.inj_max_duty,
-            spark_tol_deg: self.spark_tol_deg,
+            spark_tol_deg: self.spark_tol_deg, position_tol_deg: self.position_tol_deg,
             fault_deadline: dur(&self.fault_deadline, "checks.fault_deadline")?,
             fuel_tol: self.fuel_tol,
             sensor_fault_deadline: dur(&self.sensor_fault_deadline, "checks.sensor_fault_deadline")?,
@@ -392,7 +394,12 @@ pub struct StubOverrides {
     pub advance_deg: Option<f64>,
     pub inj_us: Option<f64>,
     pub dwell_us: Option<f64>,
+    /// Shift the stub's idea of the wheel and cam against the engine (a wrong trigger offset).
     pub rev0_offset_deg: Option<f64>,
+    /// Decode the falling crank edge (a VR conditioner's zero crossing).
+    pub crank_falling: Option<bool>,
+    /// Constant crank sensor delay to take off every edge.
+    pub crank_delay_us: Option<f64>,
     pub planned_fuel_mg: Option<f32>,
     /// The stub's wideband driver (`stub_wb`), e.g. `wideband = { mode = "bosch", dew_s = 45.0 }`.
     pub wideband: Option<crate::stub_wb::WbDriver>,
@@ -403,7 +410,9 @@ impl StubOverrides {
         if let Some(v) = self.advance_deg { c.advance_deg = v; }
         if let Some(v) = self.inj_us { c.inj_us = v; }
         if let Some(v) = self.dwell_us { c.dwell_us = v; }
-        if let Some(v) = self.rev0_offset_deg { c.rev0_tooth_deg += v; }
+        if let Some(v) = self.rev0_offset_deg { c.rev0_tooth_deg += v; c.cam_deg += v; }
+        if let Some(v) = self.crank_falling { c.crank_falling = v; }
+        if let Some(v) = self.crank_delay_us { c.crank_delay_us = v; }
         if let Some(v) = self.planned_fuel_mg { c.planned_fuel_mg = Some(v); }
         if let Some(w) = &self.wideband { c.wideband = Some(w.clone()); }
     }

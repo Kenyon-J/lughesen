@@ -180,7 +180,7 @@ where
                 d.trigger.cam = c.clone();
             }
             let info = d.plant_info().unwrap_or(PlantInfo { cylinders: d.geometry.cylinders, tdc_deg: d.tdc_deg(), firing_order: d.geometry.firing_order.clone(),
-                teeth: 0, missing: 0, rev0_tooth_deg: 0.0, max_rpm: d.geometry.max_rpm });
+                teeth: 0, missing: 0, rev0_tooth_deg: 0.0, cam_deg: 0.0, max_rpm: d.geometry.max_rpm });
             (info, Some(d))
         }
         (None, Some(w)) => (WheelConfig::from(w).plant_info(), None),

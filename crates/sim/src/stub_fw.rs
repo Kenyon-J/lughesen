@@ -1,7 +1,8 @@
-//! Fixed-schedule firmware used as a fixture for the bench (S1): N-M + cam sync, sequential injection and spark at
+//! Fixed-schedule firmware used as a fixture for the bench: the firmware core's crank decoder, sequential injection and spark at
 //! fixed angles and times, watchdog kicks, readback-based fault detection. S4 replaces it with the real core.
 use crate::boardfile::Board;
 use lughesen_board::{self as lb, Level};
+use lughesen_core::decoder::{CamConfig, Decoder, DecoderConfig, Event};
 use lughesen_hal::*;
 
 #[derive(Clone, Debug)]
@@ -22,6 +23,12 @@ pub struct StubConfig {
     pub tdc_deg: Vec<f64>,
     /// Cycle angle of the first tooth after the gap that follows the cam tooth.
     pub rev0_tooth_deg: f64,
+    /// Cycle angle of the cam tooth.
+    pub cam_deg: f64,
+    /// Decode the falling crank edge, half a tooth pitch after the rising one (a VR conditioner's zero crossing).
+    pub crank_falling: bool,
+    /// Constant crank sensor delay.
+    pub crank_delay_us: f64,
     /// Cylinder number of each firing position.
     pub firing_order: Vec<u32>,
     /// Arm knock captures per cylinder (the DSP is left to whoever wraps the stub).
@@ -44,7 +51,7 @@ impl Default for StubConfig {
     fn default() -> Self {
         StubConfig { cylinders: 8, teeth: 36, missing: 1, advance_deg: 10.0, dwell_us: 3000.0, inj_us: 3000.0,
             inj_start_btdc_deg: 360.0, kick_every_ms: 20, readback_every_ms: 10, settle_us: 100.0,
-            tdc_deg: (0..8).map(|i| i as f64 * 90.0).collect(), rev0_tooth_deg: 0.0, planned_fuel_mg: None,
+            tdc_deg: (0..8).map(|i| i as f64 * 90.0).collect(), rev0_tooth_deg: 0.0, cam_deg: 650.0, crank_falling: false, crank_delay_us: 0.0, planned_fuel_mg: None,
             firing_order: (1..=8).collect(), knock: None, wideband: None }
     }
 }
@@ -52,7 +59,7 @@ impl Default for StubConfig {
 impl StubConfig {
     pub fn for_plant(p: &crate::model::PlantInfo) -> Self {
         StubConfig { cylinders: p.cylinders, teeth: p.teeth, missing: p.missing, tdc_deg: p.tdc_deg.clone(),
-            rev0_tooth_deg: p.rev0_tooth_deg, firing_order: p.firing_order.clone(), ..Default::default() }
+            rev0_tooth_deg: p.rev0_tooth_deg, cam_deg: p.cam_deg, firing_order: p.firing_order.clone(), ..Default::default() }
     }
 }
 
@@ -64,12 +71,8 @@ pub struct StubFirmware {
     crank: Option<InputId>,
     cam: Option<InputId>,
     rb: Vec<OutputId>,
-    last_tooth: Option<Ticks>,
-    period: u32,
-    tooth: u32,
-    rev: u32,
-    cam_seen: bool,
-    synced: bool,
+    /// Set at `init`; none for a wheel the decoder does not know (the plant is driven by the ideal ECU).
+    dec: Option<Decoder>,
     ms: u32,
     slot_map: Vec<Option<(OutputId, Level)>>,
     on: Vec<bool>,
@@ -94,12 +97,7 @@ impl StubFirmware {
             crank: InputId::find("TRIG_CRANK"),
             cam: InputId::find("TRIG_CAM1"),
             rb: board.readback_order.iter().map(|&i| OutputId(board.outputs[i].id as u8)).collect(),
-            last_tooth: None,
-            period: 0,
-            tooth: 0,
-            rev: 0,
-            cam_seen: false,
-            synced: false,
+            dec: None,
             ms: 0,
             slot_map: vec![None; 32],
             on: vec![false; n],
@@ -119,10 +117,7 @@ impl StubFirmware {
 
     /// Engine speed from the crank decoder, rpm (0 until synced).
     fn rpm(&self, tick_hz: u32) -> f64 {
-        if !self.synced || self.period == 0 || self.cfg.teeth == 0 {
-            return 0.0;
-        }
-        60.0 * tick_hz as f64 / (self.period as f64 * self.cfg.teeth as f64)
+        self.dec.as_ref().filter(|d| d.phased()).map_or(0.0, |d| d.rpm(tick_hz) as f64)
     }
 
     fn arm_knock<H: Hal>(&mut self, hal: &mut H, angle: f64, span: f64, at: Ticks, ticks_per_deg: f64) {
@@ -154,32 +149,32 @@ impl StubFirmware {
         }
     }
 
-    fn on_tooth<H: Hal>(&mut self, hal: &mut H, at: Ticks) {
-        if self.cfg.teeth == 0 {
-            return; // no decoder for this wheel (the plant is driven by the ideal ECU)
-        }
-        let pitch = self.pitch();
-        if let Some(prev) = self.last_tooth {
-            let p = at.since(prev);
-            if self.period > 0 && p > self.period * 3 / 2 {
-                self.tooth = 0;
-                self.rev = if self.cam_seen { 0 } else { 1 };
-                self.synced |= self.cam_seen;
-                self.cam_seen = false;
-                self.period = p / (self.cfg.missing + 1);
-            } else {
-                self.tooth += 1;
-                self.period = p;
-            }
-        }
-        self.last_tooth = Some(at);
-        if !self.synced || self.period == 0 {
+    /// The crank decoder, once `init` has run.
+    pub fn decoder(&self) -> Option<&Decoder> { self.dec.as_ref() }
+
+    /// Position lost: nothing new may start; what is on ends as planned.
+    fn on_decoder_event<H: Hal>(&mut self, hal: &mut H, e: Event) {
+        if !matches!(e, Event::Lost(_)) {
             return;
         }
-        let angle = self.cfg.rev0_tooth_deg + self.rev as f64 * 360.0 + self.tooth as f64 * pitch;
-        let last_tooth = self.tooth == self.cfg.teeth - self.cfg.missing - 1;
-        let span = if last_tooth { pitch * (self.cfg.missing + 1) as f64 } else { pitch };
-        let ticks_per_deg = self.period as f64 / pitch;
+        for (i, s) in self.slot_map.iter_mut().enumerate() {
+            if s.is_some_and(|(out, level)| level == out.output().active && !self.on[out.0 as usize]) {
+                hal.cancel(Slot(i as u8));
+                *s = None;
+            }
+        }
+    }
+
+    fn on_tooth<H: Hal>(&mut self, hal: &mut H, at: Ticks) {
+        let Some(e) = self.dec.as_mut().map(|d| d.on_crank_edge(at)) else { return };
+        self.on_decoder_event(hal, e);
+        let Some(d) = &self.dec else { return };
+        let Some(w) = d.window() else { return };
+        if let Some(angle_deg) = d.cycle_deg(hal.now()) {
+            hal.note(Note::CrankPosition { angle_deg });
+        }
+        let pitch = self.pitch();
+        let (at, angle, span, ticks_per_deg) = (w.at, w.angle_deg as f64, w.span_deg as f64, w.ticks_per_deg as f64);
         let hz = hal.tick_hz() as f64;
         let dwell_deg = self.cfg.dwell_us * 1e-6 * hz / ticks_per_deg;
         let inj_deg = self.cfg.inj_us * 1e-6 * hz / ticks_per_deg;
@@ -214,6 +209,19 @@ impl StubFirmware {
 
 impl<H: Hal> Firmware<H> for StubFirmware {
     fn init(&mut self, hal: &mut H) {
+        if self.cfg.teeth > 0 {
+            let hz = hal.tick_hz();
+            let edge = if self.cfg.crank_falling { self.pitch() / 2.0 } else { 0.0 };
+            self.dec = Some(Decoder::new(DecoderConfig {
+                teeth: self.cfg.teeth as u16,
+                missing: self.cfg.missing as u16,
+                first_tooth_deg: (self.cfg.rev0_tooth_deg + edge) as f32,
+                cam: Some(CamConfig { angle_deg: self.cfg.cam_deg as f32, tol_deg: 30.0 }),
+                gaps_to_sync: 2,
+                sensor_delay_ticks: (self.cfg.crank_delay_us * 1e-6 * hz as f64).round() as u32,
+                stall_ticks: hz / 4,
+            }).expect("a wheel the decoder supports"));
+        }
         for o in lb::INJ.iter().chain(&lb::IGN).chain(&lb::LS).chain(&lb::HS) {
             if let Some(id) = OutputId::find(o.name) {
                 hal.set_now(id, o.idle);
@@ -228,13 +236,10 @@ impl<H: Hal> Firmware<H> for StubFirmware {
     }
 
     fn on_input_edge(&mut self, hal: &mut H, input: InputId, at: Ticks, level: Level) {
-        if level != Level::High {
-            return;
-        }
-        if Some(input) == self.crank {
+        if Some(input) == self.crank && (level == Level::Low) == self.cfg.crank_falling {
             self.on_tooth(hal, at);
-        } else if Some(input) == self.cam {
-            self.cam_seen = true;
+        } else if Some(input) == self.cam && level == Level::High && let Some(d) = &mut self.dec {
+            d.on_cam_edge(at);
         }
     }
 
@@ -254,11 +259,13 @@ impl<H: Hal> Firmware<H> for StubFirmware {
         if self.ms.is_multiple_of(self.cfg.readback_every_ms) {
             hal.start_readback();
         }
-        // running: synced, above cranking speed, and a tooth within the last 100 ms
+        if let Some(e) = self.dec.as_mut().map(|d| d.on_tick(hal.now())) {
+            self.on_decoder_event(hal, e);
+        }
+        // running: synced (the decoder drops sync when the teeth stop) and above cranking speed
         let rpm = self.rpm(hal.tick_hz());
-        let recent = self.last_tooth.is_some_and(|t| hal.now().since(t) < hal.tick_hz() / 10);
         if let Some(w) = &mut self.wb {
-            w.on_tick(hal, recent && rpm >= crate::stub_wb::RUN_RPM);
+            w.on_tick(hal, rpm >= crate::stub_wb::RUN_RPM);
         }
     }
 

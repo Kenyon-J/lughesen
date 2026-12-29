@@ -71,5 +71,7 @@ pub struct PlantInfo {
     pub missing: u32,
     /// Cycle angle of the first tooth after the gap that follows the cam tooth.
     pub rev0_tooth_deg: f64,
+    /// Cycle angle of the cam tooth.
+    pub cam_deg: f64,
     pub max_rpm: f64,
 }
