@@ -2,9 +2,19 @@
 //! MCU and on the virtual engine bench.
 #![cfg_attr(not(test), no_std)]
 
+pub mod capture;
 pub mod control;
+pub mod cross;
 pub mod decoder;
+pub mod features;
 pub mod film;
+pub mod pipeline;
+pub mod planner;
+pub mod request;
 pub mod scheduler;
 pub mod sensors;
 pub mod table;
+pub mod wires;
+
+#[cfg(test)]
+mod test_hal;

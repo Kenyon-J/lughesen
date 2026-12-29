@@ -1,29 +1,5 @@
 use super::*;
-use crate::decoder::{CamConfig, DecoderConfig, Event};
-use lughesen_hal::ScheduleError;
-
-/// Six compare slots on a 1 MHz clock; records every output edge.
-struct Hal { now: u32, slots: [Option<(OutputId, Level, Ticks)>; 6], log: Vec<(u32, OutputId, bool)>, most: usize }
-
-impl Hal {
-    fn write(&mut self, out: OutputId, l: Level) { self.log.push((self.now, out, l == out.output().active)); }
-}
-impl Timebase for Hal {
-    fn now(&self) -> Ticks { Ticks(self.now) }
-    fn tick_hz(&self) -> u32 { 1_000_000 }
-}
-impl OutputScheduler for Hal {
-    fn schedule(&mut self, out: OutputId, level: Level, at: Ticks) -> Result<Slot, ScheduleError> {
-        assert!(at.is_ahead_of(self.now()), "scheduled in the past");
-        let i = self.slots.iter().position(|s| s.is_none()).expect("more edges than slots");
-        self.slots[i] = Some((out, level, at));
-        self.most = self.most.max(self.slots.iter().flatten().count());
-        Ok(Slot(i as u8))
-    }
-    fn cancel(&mut self, s: Slot) { self.slots[s.0 as usize] = None; }
-    fn set_now(&mut self, out: OutputId, level: Level) { self.write(out, level); }
-}
-impl Telemetry for Hal { fn note(&mut self, _: Note) {} }
+use crate::{decoder::{CamConfig, DecoderConfig, Event}, test_hal::Hal};
 
 const N: usize = 8;
 
@@ -47,7 +23,7 @@ impl Rig {
             stall_ticks: 250_000 }).unwrap();
         let mut sch = Scheduler::new(cfg, &cylinders()).unwrap();
         for i in 0..N { sch.set_plan(i, p); }
-        Rig { hal: Hal { now: 0, slots: [None; 6], log: vec![], most: 0 }, dec, sch, angle: 0.0, track: vec![], t: 0.0, frozen: false }
+        Rig { hal: Hal::default(), dec, sch, angle: 0.0, track: vec![], t: 0.0, frozen: false }
     }
 
     /// Run compares up to `until` (us).

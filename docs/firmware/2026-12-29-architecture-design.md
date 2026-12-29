@@ -1,6 +1,6 @@
 # Lughesen firmware architecture
 
-Date: 2026-12-29. Status: **accepted**, reviewed against the sources at the end. Nothing here is built yet unless it says so.
+Date: 2026-12-29. Status: **accepted**, reviewed against the sources at the end. Built so far: step 1 of section 11.
 
 ## 1. The idea
 
@@ -376,6 +376,9 @@ Steps 1 and 2 are deliberately tiny. The skeleton should be right while it is st
   it.
 * **Reverse rotation.** A single crank sensor cannot see the engine rock back as it stops or kicks back. Which speed and
   tooth-acceleration limits guard the spark needs bench work.
+* **A compare slot reused too soon.** An edge can fire while Angle is withdrawing it. The note "slot 3 fired" then waits in the
+  queue while Angle gives slot 3 to another edge, and is taken for that one. The bench runs handlers in no time and cannot show
+  this. Before the dev board, each use of a slot needs its own number, carried in the note.
 * **How much idle reserve** is worth its fuel, and whether several reserves should add up. The patents describe one reserve;
   taking the highest is our choice.
 * **A question-and-answer watchdog** on a later board would close the largest gap in section 7.
