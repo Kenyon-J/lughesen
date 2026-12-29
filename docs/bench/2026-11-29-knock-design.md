@@ -145,6 +145,8 @@ All values below are the generic board, typ corner.
   MBT existed. Burn duration now scales with (chamber volume at spark / at 20° BTDC)^(2/3) for sparks before 20° BTDC
   (Hires, Tabaczynski and Novak, SAE 780232: burn angles follow chamber height at spark). Knock rises monotonically to
   ≥ 44°; MBT and the retard torque calibration are unchanged (all S2a tests pass).
+  *2026-12-29:* the 20° now moves earlier for charges that burn slowly, and burn angles depend on the charge (engine design,
+  section 12). At full load both are as before, and the borderlines below still pass their tests.
 * *Scatter and intensity ranges.* With σ 0.05–0.15 on the integral nearly every cycle knocked lightly at borderline;
   real engines show a wide spread (most cycles quiet, a tail knocking). σ is now 0.2/0.35/0.5 and `k_int`
   0.2/0.3/0.4 (heavy knock ≥ 3 bar is reachable when over-advanced), both estimates. Onset counts up to 99.5 % burned

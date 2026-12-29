@@ -87,6 +87,48 @@ fn mbt_emerges_and_retard_costs_torque() {
     assert!((0.03..=0.08).contains(&loss), "loss {loss:.3}");
 }
 
+/// A thin, diluted charge burns slowly and wants its spark earlier. MIT 2.61 lecture 9 shows 1500 rpm, 38 kPa, lambda 1
+/// sparked at 30 deg BTDC (an unnamed engine, not stated to be the best spark); nothing is fitted to it. Idle: about the
+/// opening each engine idles at.
+#[test]
+fn part_load_and_idle_want_more_advance_than_full_load() {
+    let best = |engine: &str, rpm: f64, throttle: f64| {
+        let imep = |a: i32| {
+            let mut c = engine_cfg(engine, "ideal", &format!("ideal_lambda = 1.0\nideal_advance_deg = {a}.0\n"));
+            c.duration = "1.5s".into();
+            c.profile = toml::from_str::<toml::Table>(&format!("[[p]]\nat = \"0s\"\nthrottle_deg = {throttle}\nload = {{ mode = \"speed_hold\", rpm = {rpm:?} }}\n"))
+                .unwrap()["p"].clone().try_into().unwrap();
+            let out = out_dir(&format!("part-{engine}-{rpm}-{throttle}-{a}"));
+            run_one(&c, &crate_dir(), &out, &stub).unwrap();
+            (mean(&column(&out.join("combustion.csv"), "imep_bar", 0.8, 1.5)), mean(&column(&out.join("engine.csv"), "map_kpa", 0.8, 1.5)))
+        };
+        let (a, (_, map)) = (0..=60).step_by(3).map(|a| (a, imep(a))).fold((0, (f64::MIN, 0.0)), |b, x| if x.1.0 > b.1.0 { x } else { b });
+        println!("{engine} {rpm} rpm {map:.0} kPa: best spark {a} deg BTDC");
+        a
+    };
+    for (engine, light, shut) in [("ford_bob.toml", 4.7, 1.0), ("gm_ls1.toml", 7.0, 2.0), ("mazda_bp4w.toml", 4.2, 1.0)] {
+        let (part, full, idle) = (best(engine, 1500.0, light), best(engine, 1500.0, 83.0), best(engine, 800.0, shut));
+        assert!((22..=38).contains(&part), "{engine}: {part} at part load");
+        assert!(part >= full + 6, "{engine}: {part} at part load, {full} at full load");
+        assert!((18..=45).contains(&idle), "{engine}: {idle} at idle");
+    }
+}
+
+/// The starter engages after the engine has stood for a while, with a cylinder on its compression stroke.
+#[test]
+fn an_engine_left_standing_still_cranks() {
+    for e in ["ford_bob.toml", "gm_ls1.toml", "mazda_bp4w.toml"] {
+        let mut c = engine_cfg(e, "none", "");
+        c.duration = "2s".into();
+        c.profile = toml::from_str::<toml::Table>("[[p]]\nat = \"0s\"\nload = { mode = \"free\" }\n[[p]]\nat = \"1s\"\nstarter = true\n")
+            .unwrap()["p"].clone().try_into().unwrap();
+        let out = out_dir(&format!("standing-{e}"));
+        run_one(&c, &crate_dir(), &out, &stub).unwrap();
+        let rpm = mean(&column(&out.join("engine.csv"), "rpm", 1.5, 2.0));
+        assert!((150.0..=400.0).contains(&rpm), "{e}: {rpm:.0} rpm");
+    }
+}
+
 #[test]
 fn cranks_with_ripple_then_starts() {
     let prof = "[[p]]\nat = \"0s\"\nthrottle_deg = 3.0\nload = { mode = \"free\" }\nstarter = true\n\

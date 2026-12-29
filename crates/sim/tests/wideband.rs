@@ -419,8 +419,8 @@ fn ignore_diag_misses_a_heater_open() {
 }
 
 /// Spec §12: the margin sweep finds where a parameter breaks the checks. The driver's condensation phase is 6 s at
-/// part load, where the pipe passes the dew point after about 3.8 s at typ (194 kJ at ≈ 51 kW): with more heat needed
-/// (k > 0) the heater ramps too early once the dew point comes after 6 s, at k ≈ 1.2; with less (k < 0) nothing breaks.
+/// part load, where the pipe passes the dew point after 3.55 s at typ (194 kJ at 54.7 kW): with more heat needed
+/// (k > 0) the heater ramps too early once the dew point comes after 6 s, at k = (54.7 × 6 − 194) / 97 ≈ 1.4; with less (k < 0) nothing breaks.
 #[test]
 fn margin_sweep_finds_where_the_condensation_phase_is_too_short() {
     use lughesen_sim::runner::run_margin;
@@ -430,7 +430,7 @@ fn margin_sweep_finds_where_the_condensation_phase_is_too_short() {
     println!("{rows:?}");
     assert_eq!(rows.len(), 2);
     let up = rows.iter().find(|r| r.side > 0).unwrap();
-    assert!((up.k_pass - 1.15).abs() <= 0.15, "{up:?}");
+    assert!((up.k_pass - 1.38).abs() <= 0.15, "{up:?}");
     assert_eq!(up.first_fail.as_deref(), Some("wb_thermal_shock"));
     let down = rows.iter().find(|r| r.side < 0).unwrap();
     assert_eq!((down.k_pass, down.first_fail.as_deref()), (-2.0, None));

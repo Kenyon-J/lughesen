@@ -335,6 +335,13 @@ impl Cylinder {
         p
     }
 
+    /// The crank stands still at local angle `a`: this share of the trapped pressure leaks away past the rings. Returns the
+    /// gas torque that is left (N·m).
+    pub fn leak(&mut self, g: &Geometry, a: f64, share: f64) -> f64 {
+        self.p += (P_ATM - self.p) * share;
+        (self.p - P_ATM) * g.area * g.ds_dphi(a)
+    }
+
     /// Advance from local angle a to b (a < b, no wrap). Returns the gas torque at b (N·m).
     pub fn step(&mut self, g: &Geometry, a: f64, b: f64, c: &CylCtx, ev: &mut Vec<CylEvent>) -> f64 {
         if a < c.ivc && c.ivc <= b {

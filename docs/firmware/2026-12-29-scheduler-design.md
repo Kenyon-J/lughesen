@@ -74,7 +74,11 @@ fixed 5 ms injection (fires from cranking, then runs very rich and surges):
 | previous revolution, by speed ratio | 4726 | 22 | 0.78° |
 | **previous revolution, by energy** | 4733 | **1** | **0.12°** |
 
-The one is a spark at 40 rpm as the LS1 stalls. Starter-only cranking: all 288 starts of the decoder design pass
+The one is a spark at 40 rpm as the LS1 stalls. *Measured again after the bench's burn model changed the same day* (engine
+design, section 12): the LS1 surges harder on this far too rich mixture, and 5 of 5800 sparks are more than 0.5° out, at most 0.69°,
+99 % within 0.22°. The scheduler is the same. A test judges sparks inside the tooth gap at 1°, for the reason below.
+
+ Starter-only cranking: all 288 starts of the decoder design pass
 `ignition_dwell`, `scheduling` and `injector_pulse`, and `spark_angle` at 0.5°, with one exception: on the wheels with a
 30° gap (24-1, 36-2), a spark that falls inside the gap can be more than 0.5° out, though under 1°, and is judged at 1°. No tooth passes there
 to correct the prediction. Place a gap away from the last 40° before any TDC. The fixture's plan is fixed; dwell by battery

@@ -1,6 +1,6 @@
 //! Engine data file (TOML). Every number should have an entry in [sources] ("section.key" = "where it came from",
 //! or "estimate: why").
-use super::{geometry::Geometry, load::Vehicle, trigger::PatternSpec};
+use super::{flame, geometry::Geometry, residual, load::Vehicle, trigger::PatternSpec};
 use crate::model::PlantInfo;
 use crate::range::{Picker, Range};
 use anyhow::{bail, ensure, Context};
@@ -199,6 +199,15 @@ impl EngineData {
     pub fn geometry(&self) -> Geometry {
         let g = &self.geometry;
         Geometry::new(g.bore_mm, g.stroke_mm, g.rod_mm, g.compression, g.cylinders)
+    }
+
+    /// What one cylinder traps in steady running at this speed and manifold pressure (Pa), at lambda 1.
+    pub fn steady_charge(&self, model: &residual::ResidualModel, rpm: f64, p: f64) -> flame::Charge {
+        let t = self.air.temperature_k;
+        let air = self.ve(rpm, p) * p / (super::air::R_AIR * t) * self.geometry().vd;
+        let (residual, ..) = model.fraction(&residual::GasExchange { p_int: p, p_exh: super::P_EXH, t_int: t, rpm, m_air: air,
+            m_fuel_burned: air / super::AFR_ST, q_fuel: super::LHV * self.combustion.combustion_efficiency });
+        flame::Charge { p, residual }
     }
 
     pub fn tdc_deg(&self) -> Vec<f64> {

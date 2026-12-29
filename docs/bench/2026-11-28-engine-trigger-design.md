@@ -169,3 +169,32 @@ the ideal ECU or an aftermarket wheel.
 * Speeduino wiki, "Miata 99" decoder; Haltech LS1 trigger notes; Link ECU forum (24x crank pairs with 1x cam).
 * LS1 and BP-4W figures: Summit Racing LS spec sheet, Wikipedia (GM LS), auto-data.net, CarExpert; conflicts are
   noted in the table above.
+
+## 12. Changes made for idle control (2026-12-29)
+
+The first firmware feature that has to *hold* an engine found four faults in the bench. Each would have been tuned around if it
+had been taken for the engine's behaviour.
+
+* **Burn angle now depends on the charge** (`crates/sim/src/engine/flame.rs`). It was the same at idle as at full load, so an
+  idling engine wanted hardly any more advance. A thin charge full of residual gas burns slowly: flame speed after Rhodes and
+  Keck as written out in the Brunel thesis below, relative to the engine's own full load, where its burn angle was calibrated.
+  How the burn angle follows flame speed and viscosity (exponents -2/3 and 1/3, Hires et al., SAE 780232) is **from memory**;
+  only the abstract was available.
+  * *Check, not fitted:* at 1500 rpm, 38 kPa, lambda 1 the best spark comes out at 28-30° on the LS1 and 24° on the BOB. MIT's
+    lecture notes show that point sparked at 30° (engine not named, not stated to be the best spark).
+  * Charge temperature is left out. With it the knock limit moved 7° for 30 K of intake air, where 1.5-4.5° is expected: the knock
+    model was calibrated on burn angles that do not know the temperature.
+* **The burn's height correction** (earlier sparks start in a taller chamber) counted from a fixed 20° BTDC and so punished the early
+  spark an idle needs. Its reference now moves earlier in proportion to how slowly the charge burns.
+* **A creeping crank** took one very long step over a compression, and the throttle motor froze meanwhile. A step is now at most 2 ms,
+  and compression left in a standing engine leaks past the rings (time constant 0.1 s, an estimate).
+* **Starter current goes with its voltage** and is solved together with the battery's sag. A strong starter on a weak battery used to
+  draw its full 12 V current however low the voltage, and did not crank. Its torque now follows its current across the corners too.
+
+**Known weak spot: exhaust temperature at idle.** It falls with advance as it should, from 786 °C at 20° BTDC to 639 °C at 40° on the
+LS1, but is probably still too hot. No measured figure was found to calibrate it with.
+
+Sources: Brunel thesis, https://bura.brunel.ac.uk/bitstream/2438/5143/1/FulltextThesis.pdf (eqs. 3.18-3.20); MIT 2.61 lecture 9,
+https://www.ocw.mit.edu/courses/2-61-internal-combustion-engines-spring-2017/f8aec73c2e9233c4e8e3674d77428483_MIT2_61S17_lec9.pdf;
+SAE 780232 abstract,
+https://saemobilus.sae.org/papers/prediction-ignition-delay-combustion-intervals-a-homogeneous-charge-spark-ignition-engine-780232.

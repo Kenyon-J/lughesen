@@ -5,6 +5,7 @@ pub mod coil;
 pub mod cylinder;
 pub mod data;
 pub mod film;
+pub mod flame;
 pub mod geometry;
 pub mod injector;
 pub mod knock;
@@ -34,8 +35,15 @@ pub const AFR_ST: f64 = 14.7;
 pub const P_EXH: f64 = 1.05 * P_ATM;
 /// Exhaust pulses kept for consumers (pruned to the last 0.1 s once there are more).
 const EXHAUST_KEEP: usize = 64;
-const LHV: f64 = 44.0e6;
+/// Where the full-load charge is taken, rpm. It hardly depends on it: the residual gas differs by 0.2 % from 1500 to 6000.
+pub const FULL_LOAD_RPM: f64 = 4000.0;
+pub const LHV: f64 = 44.0e6;
 const POLL_S: f64 = 1e-3;
+/// The longest step: a crank creeping over a compression must not hold up the throttle motor. A degree takes this long at
+/// about 80 rpm.
+const STEP_S: f64 = 2e-3;
+/// Compression left in a standing engine leaks past the rings with about this time constant, s (estimate).
+const LEAK_S: f64 = 0.1;
 const START_DEG: f64 = 30.0;
 
 /// One cylinder's exhaust at EVO, for the exhaust path to a wideband sensor (spec §5).
@@ -213,6 +221,7 @@ pub struct Engine {
     pending: Vec<(SignalId, f64)>,
     knock: knock::KnockParams,
     residual: residual::ResidualModel,
+    full_load: flame::Charge,
     knock_rng: ChaCha8Rng,
     /// Recent block vibration sources (knock ringing, valve closings).
     vib: Vec<knock::VibEvent>,
@@ -350,6 +359,7 @@ impl Engine {
             sig_vbat: bus.signal("supply.vbat"),
             pending: Vec::new(),
             knock,
+            full_load: d.steady_charge(&residual, FULL_LOAD_RPM, P_ATM),
             residual,
             knock_rng,
             vib: Vec::new(),
@@ -416,17 +426,17 @@ impl Engine {
         } else {
             0.0
         };
-        let ts = ts12 * self.supply.vbat / 12.0;
+        let ts = ts12 * self.supply.starter_scale() * self.supply.vbat / 12.0;
         self.tq_load = match st.load {
             LoadSpec::Brake { nm } => nm,
             LoadSpec::Vehicle { gear } => veh.as_ref().map(|(_, v)| v.load_nm(gear, rpm0)).unwrap_or(0.0),
             _ => 0.0,
         };
         let step = self.o.step_deg;
-        let (dt, alpha, w1) = if let LoadSpec::SpeedHold { rpm } = st.load {
+        let (step, dt, alpha, w1) = if let LoadSpec::SpeedHold { rpm } = st.load {
             let w = (rpm * 6.0).max(1.0);
             self.tq_load = self.tq_gas + ts - self.tq_fric;
-            (step / w, 0.0, w)
+            (step, step / w, 0.0, w)
         } else {
             let drive = self.tq_gas + ts - self.tq_load;
             if w0 <= 1e-6 && drive <= self.tq_fric {
@@ -440,7 +450,10 @@ impl Engine {
                 return;
             }
             let dt = if alpha.abs() < 1e-9 { step / w0 } else { (-w0 + disc.sqrt()) / alpha };
-            (dt, alpha, w0 + alpha * dt)
+            let creeps = dt > STEP_S;
+            let (step, dt) = if creeps { (w0 * STEP_S + 0.5 * alpha * STEP_S * STEP_S, STEP_S) } else { (step, dt) };
+            if creeps { self.leak(dt); }
+            (step, dt, alpha, w0 + alpha * dt)
         };
         self.stopped = false;
         self.supply.update(dt, rpm0, ts12 / self.d.starter.torque_nm, st.vbat);
@@ -462,6 +475,19 @@ impl Engine {
         self.air_step(dt, rpm0, &st);
         self.advance_cylinders(self.theta, th1, rpm0, &st);
         self.step = Some(Step { dt, alpha, theta1: th1, omega1: w1 });
+    }
+
+    /// What goes on while the crank stands: the throttle motor, the battery, compression leaking away.
+    fn rest(&mut self, dt: f64) {
+        let st = self.st;
+        self.supply.update(dt, 0.0, if st.starter { 1.0 } else { 0.0 }, st.vbat);
+        self.throttle_step(dt, &st);
+        self.leak(dt);
+    }
+
+    fn leak(&mut self, dt: f64) {
+        let share = 1.0 - (-dt / LEAK_S).exp();
+        self.tq_gas = (0..self.cyl.len()).map(|k| self.cyl[k].leak(&self.g, local(self.theta, self.tdc[k]), share)).sum();
     }
 
     fn stop(&mut self) {
@@ -680,14 +706,17 @@ impl Engine {
         }
         let c = &self.d.combustion;
         let cov = if rpm < 1.5 * self.d.geometry.idle_rpm { c.cov_idle } else { c.cov_load };
-        let delay = c.ignition_delay_ms * 1e-3 * rpm * 6.0;
+        let slow = flame::slowness(flame::Charge { p: self.p_of(k), residual: ch.residual }, self.full_load);
+        let delay = slow * c.ignition_delay_ms * 1e-3 * rpm * 6.0;
         let (n1, n2) = (self.gauss(), self.gauss());
         let c = &self.d.combustion;
         // burn angle grows with the chamber height (∝ volume) at spark (Hires et al., SAE 780232): earlier sparks
         // start the flame in a taller, cooler chamber. Applied to sparks earlier than 20° BTDC only, so the MBT and
-        // retard calibration of S2a stands; without it knock would peak a few degrees past MBT and then fall.
-        let vf = (self.g.volume(spark.min(-20.0)) / self.g.volume(-20.0)).powf(c.burn_height_exp);
-        let dur = vf * (c.burn_deg_base + c.burn_deg_per_krpm * rpm / 1000.0) * (1.0 + 2.0 * (lambda - 0.9).powi(2)) * (1.0 + n1 * cov / 2.0);
+        // retard calibration of S2a stands; without it knock would peak a few degrees past MBT and then fall. A slower
+        // burn is sparked earlier in proportion, so its reference lies earlier too.
+        let calibrated = (-20.0 * slow).max(-90.0);
+        let vf = (self.g.volume(spark.min(calibrated)) / self.g.volume(calibrated)).powf(c.burn_height_exp);
+        let dur = slow * vf * (c.burn_deg_base + c.burn_deg_per_krpm * rpm / 1000.0) * (1.0 + 2.0 * (lambda - 0.9).powi(2)) * (1.0 + n1 * cov / 2.0);
         let q = LHV * ch.m_fuel.min(ch.m_air / AFR_ST) * c.combustion_efficiency * (1.0 + n2 * cov);
         self.cyl[k].burn = Some(Burn { soc: spark + delay, dur: dur.max(10.0), q: q.max(0.0) });
         self.cyl[k].rec.soc = Some(spark + delay);
@@ -948,6 +977,7 @@ impl Model for Engine {
             }
             if self.stopped {
                 if ts >= self.t0 + POLL_S - 1e-12 {
+                    self.rest(ts - self.t0);
                     self.t0 = ts;
                     self.plan_step();
                     if !self.stopped {

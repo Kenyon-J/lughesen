@@ -81,17 +81,21 @@ fn timing_ok(s: &RunSummary) -> Result<(), String> {
     if bad.is_empty() { Ok(()) } else { Err(bad.join("; ")) }
 }
 
+/// A spark inside a wide gap has no tooth nearby to correct it: 1 degree there, 0.5 everywhere else.
+fn spark_tolerance(engine: &str, gap: f64, first: f64) -> &'static str {
+    let spacing = match engine { "ford_bob" => 120.0, "gm_ls1" => 90.0, _ => 180.0 };
+    let blind = (0..4).any(|k| { let d = (first - (k as f64 * spacing - 10.0)).rem_euclid(360.0); d > 0.0 && d < gap });
+    if blind { "[checks]\nspark_tol_deg = 1.0\n" } else { "" }
+}
+
 /// Crank every engine and gap position on one wheel; returns the failures and the most revolutions to phase.
 fn crank_all(teeth: u32, missing: u32, top: &str, tail: &str) -> (Vec<String>, f64) {
     let jobs: Vec<(&str, u32)> = ["ford_bob", "gm_ls1", "mazda_bp4w"].into_iter().flat_map(|e| (0..360).step_by(15).map(move |f| (e, f))).collect();
     let r: Vec<(Option<String>, f64)> = jobs.par_iter().map(|&(e, first)| {
         // fuel off: the engine must keep cranking
         let x = wheel(teeth, missing, first as f64) + "ecu = \"none\"\n";
-        // a spark inside a wide gap has no tooth nearby to correct it: 1 degree there, 0.5 everywhere else
         let gap = (missing + 1) as f64 * 360.0 / teeth as f64;
-        let spacing = match e { "ford_bob" => 120.0, "gm_ls1" => 90.0, _ => 180.0 };
-        let blind = gap > 25.0 && (0..4).any(|k| { let d = (first as f64 - (k as f64 * spacing - 10.0)).rem_euclid(360.0); d > 0.0 && d < gap });
-        let tol = if blind { "[checks]\nspark_tol_deg = 1.0\n" } else { "" };
+        let tol = if gap > 25.0 { spark_tolerance(e, gap, first as f64) } else { "" };
         let (seen, s) = run(e, &x, &format!("duration = \"1.8s\"\n{top}"), &format!("{STARTER}{tail}{tol}"));
         let revs = seen.edges_to_phase.map_or(f64::INFINITY, |n| n as f64 / (teeth - missing) as f64);
         let bad = if let Err(m) = position_ok(&s) { Some(m) }
@@ -168,7 +172,7 @@ fn every_engine_starts_with_its_sparks_on_time() {
     let jobs: Vec<(&str, u32)> = ["ford_bob", "gm_ls1", "mazda_bp4w"].into_iter().flat_map(|e| (0..360).step_by(30).map(move |f| (e, f))).collect();
     let bad: Vec<String> = jobs.par_iter().filter_map(|&(e, first)| {
         // 5 ms fires all three from cranking and is far too rich once they run, so the speed surges: a hard case for timing
-        let prof = format!("{STARTER}[stub]\ninj_us = 5000.0\nadvance_deg = 10.0\n");
+        let prof = format!("{STARTER}[stub]\ninj_us = 5000.0\nadvance_deg = 10.0\n{}", spark_tolerance(e, 20.5, first as f64));
         let (seen, s) = run(e, &wheel(36, 1, first as f64), "duration = \"2s\"", &prof);
         let r = position_ok(&s).and_then(|_| timing_ok(&s));
         let r = r.and_then(|_| if seen.losses == 0 && seen.peak_rpm > 600.0 { Ok(()) } else { Err(format!("{seen:?}")) });

@@ -327,6 +327,10 @@ monotonic in |k|). Failures at |k| ≤ 1 in bold.
 | `board.wideband.rds_on_mohm` | 4.00 `wb_false_fault` | none |
 | all other `lsu49.*`, `board.wideband.*`, `exhaust.*` | none | none |
 
+*2026-12-29:* the slower part-load burn (engine design, section 12) makes the exhaust hotter. At 2500 rpm and part load the
+pipe passes the dew point after 3.55 s instead of 3.8 s, so a fixed 6 s wait now covers `exhaust.q_dew_kj` up to k = 1.4, not 1.2.
+That is another test's sweep (`tests/wideband.rs`); the table above has **not** been run again.
+
 Re-run with the rate rule of `wb_heater_ramp` (review fix): identical. Clamped to stay positive (`clamped_from_k`
 in margin.csv): the − sides of `rfv_ohm`, `rds_on_mohm`, `loop_tau_ms`, `nernst_rich_dlambda`, `g_hex`, `g_flow`,
 `r_pump_ohm`, `rtag_ohm`, `mix_tau_ms`, `q_dew_kj` and `hex_tau_s` at k = −5, `gas_t63_ms` at −2 and `c_th` at −4:
