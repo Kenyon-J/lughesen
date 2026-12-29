@@ -4,6 +4,7 @@
 
 pub mod control;
 pub mod decoder;
+pub mod film;
 pub mod scheduler;
 pub mod sensors;
 pub mod table;

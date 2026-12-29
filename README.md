@@ -12,7 +12,7 @@ and injection, and runs the simulated engines on fuel, spark and dwell tables. I
 |---|---|
 | `crates/board` | Board description: pins, alternate functions, ADC channels, output polarity, timer roles. Plain data, no HAL. |
 | `crates/hal` | The hardware abstraction the firmware core is written against (`no_std`). |
-| `crates/core` | The firmware core, hardware-independent (`no_std`). So far: the crank and cam decoder, spark and injection scheduling, sensors, and fuel, spark and dwell tables. |
+| `crates/core` | The firmware core, hardware-independent (`no_std`). So far: the crank and cam decoder, spark and injection scheduling, sensors, and fuel, spark and dwell tables with fuel film compensation. |
 | `crates/sim` | Virtual engine bench: runs firmware against behavioural board and engine models, checks invariants, records runs. |
 | `docs/bench` | Bench designs, sources, validation results and known weak spots. |
 

@@ -170,6 +170,8 @@ pub struct EngineData {
     #[serde(default)]
     pub heat: HeatSpec,
     #[serde(default)]
+    pub film: super::film::FilmSpec,
+    #[serde(default)]
     pub sources: BTreeMap<String, String>,
 }
 
@@ -183,6 +185,7 @@ impl EngineData {
             ensure!(a.len() == g.cylinders, "{origin}: firing_angles_deg needs {} entries", g.cylinders);
         }
         ensure!(d.air.ve.len() >= 2 && d.air.ve.windows(2).all(|w| w[0][0] < w[1][0]), "{origin}: air.ve rpm must increase");
+        d.film.check().with_context(|| origin.to_string())?;
         d.trigger.crank.edges().with_context(|| format!("{origin}: trigger.crank"))?;
         d.trigger.cam.edges().with_context(|| format!("{origin}: trigger.cam"))?;
         Ok(d)
@@ -207,7 +210,8 @@ impl EngineData {
     pub fn evo_local(&self) -> f64 { 180.0 - self.valves.evo_bbdc }
     pub fn evc_local(&self) -> f64 { -360.0 + self.valves.evc_atdc }
 
-    /// VE at `rpm` and manifold pressure (linear in rpm; falls 15 % from 100 kPa to vacuum for residual dilution).
+    /// VE at `rpm` and manifold pressure (linear in rpm). Towards vacuum it falls as in the ideal cycle
+    /// (Heywood eq. 6.2), where the clearance gas expands from exhaust to manifold pressure before fresh charge enters.
     pub fn ve(&self, rpm: f64, p_man: f64) -> f64 {
         let t = &self.air.ve;
         let v = if rpm <= t[0][0] {
@@ -219,7 +223,9 @@ impl EngineData {
             let (a, b) = (t[i - 1], t[i]);
             a[1] + (rpm - a[0]) / (b[0] - a[0]) * (b[1] - a[1])
         };
-        v * (0.85 + 0.15 * (p_man / super::cylinder::P_ATM).min(1.0))
+        let (rc, g) = (self.geometry.compression, self.combustion.gamma);
+        let pe_pi = (super::cylinder::P_ATM / p_man.max(1.0)).max(1.0);
+        v * ((rc - (pe_pi + g - 1.0) / g) / (rc - 1.0)).max(0.1)
     }
 
     pub fn fmep(&self) -> (f64, f64, f64) { (self.friction.a_bar, self.friction.b_bar_per_mps, self.friction.c_bar_per_mps2) }

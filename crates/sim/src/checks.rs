@@ -216,6 +216,8 @@ impl Observer for IgnitionDwell {
 impl Check for IgnitionDwell { fn result(&self) -> CheckResult { self.t.result() } }
 
 // 5 ------------------------------------------------------------------------------------------------------------
+/// Shortest pulse, and duty: open time over the time from the end of the last pulse to the end of this one. (End to end
+/// because injections are timed by their end: a pulse that grows starts early without leaving the injector less time shut.)
 pub struct InjectorPulse { t: Tally, drv: HashMap<SignalId, (usize, String)>, st: HashMap<SignalId, (Option<Time>, Option<Time>)>,
     min: Time, max_duty: f64 }
 
@@ -229,17 +231,16 @@ impl InjectorPulse {
 impl Observer for InjectorPulse {
     fn on_change(&mut self, c: &Change, _: &Ctx) {
         let Some((_, net)) = self.drv.get(&c.id) else { return };
-        let (rise, prev_rise) = self.st.entry(c.id).or_default();
+        let (rise, prev_fall) = self.st.entry(c.id).or_default();
         if c.value > 0.5 {
-            *prev_rise = *rise;
             *rise = Some(c.t);
         } else if let Some(r) = *rise {
             let w = c.t - r;
             if w < self.min {
                 self.t.hit(c.t, format!("{net} pulse {:.3} ms below {:.3} ms", ms(w), ms(self.min)));
             }
-            if let Some(p) = *prev_rise {
-                let duty = w.0 as f64 / (r - p).0 as f64;
+            if let Some(p) = prev_fall.replace(c.t) {
+                let duty = w.0 as f64 / (c.t - p).0 as f64;
                 if duty > self.max_duty {
                     self.t.hit(c.t, format!("{net} duty {:.1} % above {:.1} %", duty * 100.0, self.max_duty * 100.0));
                 }
@@ -739,8 +740,8 @@ mod tests {
         r.ch(Time::us(1950), "drv.INJ1_CMD", 0.0);
         r.ch(Time::ms(2), "drv.INJ1_CMD", 1.0);
         r.ch(Time::us(2950), "drv.INJ1_CMD", 0.0);
-        // one short pulse, then two pulses at 95 % duty
-        assert_eq!(r.finish(Time::ms(3))["injector_pulse"].violations, 3);
+        // one short pulse; the second comes after a long rest; the third leaves the injector 50 us to close: 95 % duty
+        assert_eq!(r.finish(Time::ms(3))["injector_pulse"].violations, 2);
     }
 
     #[test]

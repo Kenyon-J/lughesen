@@ -86,10 +86,13 @@ struct WidebandParts {
 /// What the run's `Picker` resolved: every named range, and the names a margin clamped.
 type Picked = (Vec<(String, crate::range::Range)>, Vec<String>);
 
+/// The engine file's own ranges, resolved.
+type EngineParts = (crate::engine::data::HeatParams, crate::engine::film::FilmParams);
+
 /// Resolve the wideband (if fitted) and the engine's wall heat transfer, and check the run's `[[margin]]` names
 /// against everything picked.
 fn wideband_parts(cfg: &RunConfig, base: &Path, board: &Board, seed: u64, engine: Option<&EngineData>)
-    -> anyhow::Result<(Option<WidebandParts>, Option<crate::engine::data::HeatParams>, Picked)> {
+    -> anyhow::Result<(Option<WidebandParts>, Option<EngineParts>, Picked)> {
     use crate::range::Picker;
     let margins = cfg.margin_map()?;
     anyhow::ensure!(margins.is_empty() || cfg.corner != crate::boardfile::CornerMode::Random,
@@ -112,6 +115,9 @@ fn wideband_parts(cfg: &RunConfig, base: &Path, board: &Board, seed: u64, engine
         }
         None => None,
     };
+    // last, so that older runs keep their random picks
+    let film = engine.map(|d| d.film.resolve(&mut picker));
+    let heat = heat.zip(film);
     picker.check_margins()?;
     for (k, f) in cfg.sensor_fault.iter().enumerate() {
         if f.kind.is_wideband() {
@@ -243,7 +249,8 @@ where
                     intake: e.intake,
                     itb_runner_l: e.itb_runner_l,
                     fuel_ron: e.fuel_ron,
-                    heat: heat.expect("resolved with the engine"),
+                    heat: heat.as_ref().expect("resolved with the engine").0,
+                    film: if e.fuel_film { heat.as_ref().expect("resolved with the engine").1.clone() } else { crate::engine::film::FilmParams::none() },
                     vr: match &cfg.sensors.crank {
                         Some(c) => {
                             let text = std::fs::read_to_string(base.join(&c.part)).with_context(|| format!("{}: cannot read", c.part.display()))?;
@@ -595,6 +602,6 @@ mod tests {
         let heat = |extra: &str| wideband_parts(&heat_run(extra), base, &board, 99, Some(&d)).unwrap().1.unwrap();
         let without = heat("");
         let with = heat("[sensors]\nwideband = { part = \"components/sensors/lsu49.toml\" }\n");
-        assert_eq!((without.t_wall_k, without.woschni_scale), (with.t_wall_k, with.woschni_scale));
+        assert_eq!(without.0, with.0);
     }
 }

@@ -332,6 +332,7 @@ pub enum ThrottleMode {
 fn rail() -> f64 { 3.0 }
 fn spark() -> f64 { 10.0 }
 fn rl() -> crate::engine::FuelSystem { crate::engine::FuelSystem::Returnless }
+fn on() -> bool { true }
 fn ron() -> f64 { 95.0 }
 fn lp() -> String { "1ms".into() }
 fn fw() -> crate::engine::EcuMode { crate::engine::EcuMode::Firmware }
@@ -375,6 +376,9 @@ pub struct EngineRun {
     pub intake: crate::engine::Intake,
     #[serde(default = "runner_l")]
     pub itb_runner_l: f64,
+    /// Fuel sticks to the port walls and evaporates (the engine file's `[film]`). false: all of it is in the next charge.
+    #[serde(default = "on")]
+    pub fuel_film: bool,
     #[serde(default = "lp")]
     pub log_period: String,
     /// Fuel research octane number (knock onset).

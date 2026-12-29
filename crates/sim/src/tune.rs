@@ -10,6 +10,7 @@ use crate::{
 };
 use anyhow::{bail, Context};
 use lughesen_core::{
+    film::FilmCal,
     control::{Calibration, FuelPressure, Injector as InjectorCal, LoadSource},
     sensors::{FrontEnd, SensorConfig, SensorsConfig, SupplyConfig, Transfer, NTC_POINTS},
     table::{Curve, Table},
@@ -67,13 +68,13 @@ impl Tune {
         let board = BoardFile::load(&base.join(&cfg.board))?.resolve(CornerMode::Typ, &mut rng)?;
         let injector = match &e.injector { Some(p) => read(&base.join(p))?, None => InjectorSpec::default_for(d.injectors.flow_ccmin) };
         let coil = match &e.coil { Some(p) => read(&base.join(p))?, None => CoilSpec::bosch_p50m() };
-        let cal = calibration(d, &injector, &coil, e.fuel_system, e.rail_bar);
+        let cal = calibration(d, &injector, &coil, e.fuel_system, e.rail_bar, e.fuel_film);
         if let Some(p) = cal.problem() { bail!("base tune: {p}"); }
         Ok(Tune { cal, sensors: sensors(cfg, base, &board, d)? })
     }
 }
 
-fn calibration(d: &EngineData, inj: &InjectorSpec, coil: &CoilSpec, fuel: FuelSystem, rail_bar: f64) -> Calibration {
+fn calibration(d: &EngineData, inj: &InjectorSpec, coil: &CoilSpec, fuel: FuelSystem, rail_bar: f64, film: bool) -> Calibration {
     let mut rng = ChaCha8Rng::seed_from_u64(0);
     let max = d.geometry.max_rpm;
     let idle = d.geometry.idle_rpm;
@@ -94,6 +95,11 @@ fn calibration(d: &EngineData, inj: &InjectorSpec, coil: &CoilSpec, fuel: FuelSy
     // 80 % of the typical current limit, so that even a fast coil spends little time limiting
     let amps = 0.8 * coil.i_limit_a.typ;
     let curve = |x: [f32; 8], y: [f64; 8]| Curve { x, y: y.map(|v| v as f32) };
+    let film = if film { d.film.typical() } else { crate::engine::film::FilmParams::none() };
+    // what never burns must be added: at the wall temperature of the moment, which climbs after starting
+    let need = |wall: f64| 1.0 / (1.0 - film.lost(wall));
+    let hot = |clt: f32| need(clt as f64 + film.rise_k);
+    const WALL: [f32; 8] = [-30.0, -10.0, 0.0, 20.0, 45.0, 65.0, 80.0, 110.0];
     Calibration {
         displacement_cc: (d.geometry().vd * 1e6) as f32,
         cylinders: d.geometry.cylinders as u8,
@@ -116,15 +122,21 @@ fn calibration(d: &EngineData, inj: &InjectorSpec, coil: &CoilSpec, fuel: FuelSy
             pressure: match fuel { FuelSystem::Return => FuelPressure::ManifoldReferenced, FuelSystem::Returnless => FuelPressure::Fixed },
             dead_ms: curve(VOLTS, VOLTS.map(|v| typ_inj.dead_s(v as f64, inj.ref_bar) * 1e3)),
             dead_ms_per_bar: inj.dead_ms_per_bar as f32,
-            // the injector's linear range, with room for its dead-time spread
-            min_ms: (inj.linear_min_ms * 1.15) as f32,
+            // Shorter than the injector's linear range: a few percent of scatter there is better than the surplus fuel of a
+            // longer pulse.
+            min_ms: (inj.linear_min_ms * 0.5) as f32,
+            max_duty: 0.75,
         },
         inj_end_btdc_deg: 400.0,
+        film: FilmCal { stick: curve(WALL, WALL.map(|t| film.stick(t as f64))), dry_s: curve(WALL, WALL.map(|t| film.dry_s(t as f64))),
+            // warm: 0.4 floods engines whose walls hold more than tuned for, 0.8 stalls those whose walls dry faster
+            most_from_wall: curve(WALL, [1.0, 1.0, 1.0, 1.0, 1.0, 0.8, 0.6, 0.6]), rise_c: film.rise_k as f32, rise_s: film.rise_s as f32 },
         dwell_ms: curve(VOLTS, VOLTS.map(|v| typ_coil.time_to(amps, v as f64).unwrap_or(7.5e-3).min(7.5e-3) * 1e3)),
-        crank: curve(CLT, [4.0, 3.0, 2.0, 1.5, 1.3, 1.15, 1.1, 1.05]),
-        after_start: curve(CLT, [0.45, 0.35, 0.25, 0.18, 0.12, 0.08, 0.05, 0.05]),
-        after_start_s: 15.0,
-        warm_up: curve(CLT, [1.8, 1.5, 1.35, 1.2, 1.1, 1.03, 1.0, 1.0]),
+        // a little rich, for the first sparks
+        crank: curve(CLT, CLT.map(|t| 1.1 * need(t as f64))),
+        after_start: curve(CLT, CLT.map(|t| need(t as f64) / hot(t) - 1.0 + 0.02)),
+        after_start_s: 2.0 * film.rise_s as f32,
+        warm_up: curve(CLT, CLT.map(hot)),
         crank_advance_deg: 8.0,
         run_rpm: 400.0,
         crank_rpm: 200.0,

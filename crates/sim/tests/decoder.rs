@@ -49,7 +49,7 @@ static N: AtomicUsize = AtomicUsize::new(0);
 
 fn run(engine: &str, engine_extra: &str, top: &str, tail: &str) -> (Seen, RunSummary) {
     let text = format!("seed = 1\nboard = \"boards/generic.toml\"\nrecord_events = false\n{top}\n\
-        [engine]\nfile = \"engines/{engine}.toml\"\n{engine_extra}\n{tail}");
+        [engine]\nfile = \"engines/{engine}.toml\"\nfuel_film = false\n{engine_extra}\n{tail}");
     let c = RunConfig::parse(&text, "decoder test").unwrap();
     let out = std::env::temp_dir().join(format!("lughesen-dec-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
     let seen = RefCell::new(Seen::default());

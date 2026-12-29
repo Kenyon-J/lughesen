@@ -3,6 +3,9 @@
 Date: 2026-12-29. `crates/core/src/{table,sensors,control}.rs`, feeding the scheduler. Everything runs once a millisecond;
 manifold pressure and speed are also sampled at every tooth.
 
+**Since changed:** the fuel film compensation (2026-12-29-fuel-film-design.md) replaced the enrichment numbers, the shortest
+pulse and the results in §6, and answers the first two points of §8.
+
 ## 1. Sensors
 
 * Sensors are read as a share of the sensor supply, measured by the same ADC, so supply and reference tolerance cancel.

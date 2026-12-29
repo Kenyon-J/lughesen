@@ -19,8 +19,9 @@ fn cal() -> Calibration {
         ve: flat(500.0, 500.0, 20.0, 6.0, 0.8), lambda: flat(500.0, 900.0, 20.0, 12.0, 1.0), advance, map_estimate,
         coolant_share: Curve { x: [0.0, 5.0, 10.0, 20.0, 50.0, 100.0], y: [0.25; 6] }, manifold_l: 2.0, ivc_btdc_deg: 120.0,
         injector: Injector { flow_mg_ms: 4.0, ref_bar: 3.0, rail_bar: 3.0, pressure: FuelPressure::ManifoldReferenced,
-            dead_ms: curve(VOLTS, [3.2, 2.0, 1.25, 0.85, 0.7, 0.55, 0.47, 0.4]), dead_ms_per_bar: 0.03, min_ms: 0.4 },
-        inj_end_btdc_deg: 400.0, dwell_ms: curve(VOLTS, [6.0, 3.8, 2.8, 2.2, 2.0, 1.8, 1.65, 1.5]),
+            dead_ms: curve(VOLTS, [3.2, 2.0, 1.25, 0.85, 0.7, 0.55, 0.47, 0.4]), dead_ms_per_bar: 0.03, min_ms: 0.4, max_duty: 0.75 },
+        inj_end_btdc_deg: 400.0,
+        film: FilmCal { stick: curve(CLT, [0.0; 8]), dry_s: curve(CLT, [1.0; 8]), most_from_wall: curve(CLT, [1.0; 8]), rise_c: 0.0, rise_s: 1.0 }, dwell_ms: curve(VOLTS, [6.0, 3.8, 2.8, 2.2, 2.0, 1.8, 1.65, 1.5]),
         crank: curve(CLT, [4.0, 3.0, 2.0, 1.5, 1.3, 1.15, 1.1, 1.05]), after_start: curve(CLT, [0.5, 0.4, 0.3, 0.2, 0.1, 0.05, 0.05, 0.05]),
         after_start_s: 10.0, warm_up: curve(CLT, [1.7, 1.5, 1.35, 1.2, 1.1, 1.03, 1.0, 1.0]),
         crank_advance_deg: 8.0, run_rpm: 400.0, crank_rpm: 200.0, flood_clear_pct: 90.0,
@@ -48,7 +49,7 @@ fn speed_density_by_hand() {
     close(d.air_mg, air);
     close(d.fuel_mg, air / 14.7);
     close(d.inj_ms, air / 14.7 / 4.0 + 0.55);
-    let p = c.plan(1_000_000);
+    let p = c.plan(0, 1_000_000);
     assert_eq!((p.dwell_ticks, p.inj_end_btdc_deg), (1800, 400.0));
     assert!(p.inj_ticks.abs_diff((d.inj_ms * 1000.0) as u32) <= 1);
 }
@@ -96,7 +97,7 @@ fn flood_clear_stops_the_fuel_only_while_cranking() {
     let open = |rpm| Readings { rpm, tps_pct: Some(98.0), ..warm() };
     let d = hold(&mut c, open(220.0), 10);
     assert_eq!((d.inj_ms, d.fuel_mg), (0.0, 0.0));
-    assert!(d.dwell_ms > 0.0 && c.plan(1_000_000).fuel_mg.is_none());
+    assert!(d.dwell_ms > 0.0 && c.plan(0, 1_000_000).fuel_mg.is_none());
     assert!(hold(&mut c, open(500.0), 10).inj_ms > 0.0);
 }
 
@@ -162,4 +163,31 @@ fn an_opening_throttle_is_fuelled_for_the_air_to_come() {
     println!("worst error {:.1} %, unpredicted {:.1} %", with * 100.0, without * 100.0);
     assert!(without > 0.2 && with < 0.25 * without);
     close(*used.last().unwrap(), *truth.last().unwrap());
+}
+
+#[test]
+fn a_dry_wall_is_wetted_first() {
+    let mut k = cal();
+    k.film.stick = curve(CLT, [0.5; 8]);
+    let mut c = Controller::new(k).unwrap();
+    let want = hold(&mut c, warm(), 11_000).fuel_mg;
+    let first = c.plan(1, 1_000_000).fuel_mg.unwrap();
+    assert!(first > 1.8 * want, "{first} for {want}");
+    // cylinder 1 is injected every 60 ms, cylinder 0 never
+    for ms in 0..24_000 { if ms % 60 == 0 { c.injected(1); } c.on_tick(&warm()); }
+    let p = |i| c.plan(i, 1_000_000).fuel_mg.unwrap();
+    assert!((p(1) / want - 1.0).abs() < 0.05 && p(0) == first, "{} for {want}", p(1));
+}
+
+#[test]
+fn the_injector_gets_time_to_close_and_tiny_pulses_are_left_out() {
+    let mut c = Controller::new(cal()).unwrap();
+    let r = Readings { map_kpa: Some(100.0), rpm: 7500.0, clt_c: -40.0, ..warm() };
+    let d = hold(&mut c, r, 1);
+    // 16 ms cycle
+    close(d.inj_ms, 12.0);
+    close(d.fuel_mg, (12.0 - 0.55) * 4.0);
+    c.now.fuel_mg = 0.79;
+    assert_eq!(c.pulse(0.79), (0.0, 0.0));
+    close(c.pulse(0.81).1, 1.6);
 }

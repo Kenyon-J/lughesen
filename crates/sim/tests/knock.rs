@@ -270,7 +270,7 @@ fn ls1_detect(name: &str, rpm: f64, ron: f64, advance: f64, inj_us: f64, dsp: Ds
 fn ls1_detect_window(name: &str, rpm: f64, ron: f64, advance: f64, inj_us: f64, dsp: Dsp, dur: &str, end_atdc: f64)
     -> (lughesen_sim::runner::RunSummary, PathBuf, Windows) {
     let text = format!("duration = \"{dur}\"\nseed = 1\nboard = \"boards/generic.toml\"\nrecord_events = false\nrecord_knock = 50\n\
-        [engine]\nfile = \"engines/gm_ls1.toml\"\necu = \"firmware\"\nfuel_ron = {ron}\n\
+        [engine]\nfile = \"engines/gm_ls1.toml\"\necu = \"firmware\"\nfuel_film = false\nfuel_ron = {ron}\n\
         crank = {{ kind = \"missing_tooth\", teeth = 36, missing = 1, first_tooth_deg = 270.0 }}\n\
         cam = {{ kind = \"single\", angle_deg = 600.0, width_deg = 5.0 }}\n\
         [sensors]\nknock1 = {{ net = \"KNOCK1\", part = \"components/sensors/knock_ks4.toml\", cylinders = [1, 3, 5, 7] }}\n\
@@ -397,7 +397,7 @@ fn goertzel_detector_with_background_finds_knock() {
 #[test]
 fn goertzel_at_6000_with_a_long_window() {
     let (rpm, ron, adv, inj) = AT_6000;
-    let (s, ..) = ls1_detect_window("goertzel70", rpm, ron, adv, inj, G, "3s", 70.0);
+    let (s, ..) = ls1_detect_window("goertzel70", rpm, ron, adv, inj, G, "9s", 70.0);
     let (missed, knocking) = of(check(&s, "knock_detect").detail.as_deref().unwrap());
     let (falses, quiet) = of(check(&s, "knock_false").detail.as_deref().unwrap());
     println!("6000 rpm, 0-70 deg window: detected {}/{knocking}, reported {falses}/{quiet} quiet cycles", knocking - missed);

@@ -4,6 +4,7 @@ pub mod checks;
 pub mod coil;
 pub mod cylinder;
 pub mod data;
+pub mod film;
 pub mod geometry;
 pub mod injector;
 pub mod knock;
@@ -125,6 +126,8 @@ pub struct EngineOptions {
     pub fuel_ron: f64,
     /// Wall heat transfer, resolved from the engine file's `[heat]` (`engine.heat.*`).
     pub heat: data::HeatParams,
+    /// Fuel on the port walls (`engine.film.*`); applies to the fuel the firmware injects.
+    pub film: film::FilmParams,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -161,7 +164,10 @@ pub struct Engine {
     inj_last: Vec<f64>,
     dwell_from: Vec<Time>,
     inj_from: Vec<Time>,
-    fuel: Vec<f64>,
+    ports: Vec<film::Port>,
+    /// Port wall temperature above the coolant, K; when a charge last burned, s.
+    wall_rise: f64,
+    burned_at: f64,
     cycles: Vec<u64>,
     rng: ChaCha8Rng,
     sig_misfire: SignalId,
@@ -308,7 +314,9 @@ impl Engine {
             inj_last: vec![0.0; n],
             dwell_from: vec![Time::ZERO; n],
             inj_from: vec![Time::ZERO; n],
-            fuel: vec![0.0; n],
+            ports: vec![film::Port::default(); n],
+            wall_rise: 0.0,
+            burned_at: f64::NEG_INFINITY,
             cycles: vec![0; n],
             ign,
             inj,
@@ -448,6 +456,8 @@ impl Engine {
             let cut = self.t0 - 0.1;
             self.exh.retain(|e| e.t >= cut);
         }
+        let hot = if self.t0 - self.burned_at < 0.5 { self.o.film.rise_k } else { 0.0 };
+        self.wall_rise += (hot - self.wall_rise) * (dt / self.o.film.rise_s).min(1.0);
         self.throttle_step(dt, &st);
         self.air_step(dt, rpm0, &st);
         self.advance_cylinders(self.theta, th1, rpm0, &st);
@@ -625,7 +635,7 @@ impl Engine {
         } else {
             match self.o.ecu {
                 EcuMode::Ideal => m_air / (AFR_ST * st.lambda.unwrap_or(self.o.ideal_lambda)),
-                EcuMode::Firmware => std::mem::take(&mut self.fuel[k]),
+                EcuMode::Firmware => self.ports[k].draw(&self.o.film, st.clt_c + self.wall_rise, self.t0),
                 EcuMode::None => 0.0,
             }
         };
@@ -681,6 +691,7 @@ impl Engine {
         let q = LHV * ch.m_fuel.min(ch.m_air / AFR_ST) * c.combustion_efficiency * (1.0 + n2 * cov);
         self.cyl[k].burn = Some(Burn { soc: spark + delay, dur: dur.max(10.0), q: q.max(0.0) });
         self.cyl[k].rec.soc = Some(spark + delay);
+        self.burned_at = self.t0;
     }
 
     fn knock_gauss(&mut self) -> f64 {
@@ -828,7 +839,8 @@ impl Engine {
                     };
                     let noise = self.gauss();
                     let (m, small) = self.injector.mass_kg(pulse, vbat, dp, noise);
-                    self.fuel[k] += m;
+                    let wall = self.st.clt_c + self.wall_rise;
+                    self.ports[k].inject(&self.o.film, wall, t.as_secs_f64(), m);
                     self.inj_info[k] = (dp, vbat);
                     if small {
                         bus.set(t, self.sig_small, 1.0);

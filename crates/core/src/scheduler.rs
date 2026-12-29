@@ -98,6 +98,8 @@ pub struct Scheduler {
     /// Ignition of cylinder i at 2i, injection at 2i + 1.
     ch: [Option<Channel>; CHANNELS],
     skipped: Skipped,
+    /// Injections armed since last asked, a bit per cylinder.
+    injected: u8,
 }
 
 impl Scheduler {
@@ -117,7 +119,7 @@ impl Scheduler {
             ch[2 * i + 1] = channel(c.inj);
         }
         Some(Scheduler { cfg, cyl, plan: [Plan::default(); MAX_CYLINDERS], spark: [Phase::Waiting; MAX_CYLINDERS],
-            inj: [Phase::Waiting; MAX_CYLINDERS], inj_pos: [0.0; MAX_CYLINDERS], ch, skipped: Skipped::default() })
+            inj: [Phase::Waiting; MAX_CYLINDERS], inj_pos: [0.0; MAX_CYLINDERS], ch, skipped: Skipped::default(), injected: 0 })
     }
 
     /// Set the plan of firing position `i`. Angles that are not numbers switch the event off.
@@ -131,6 +133,9 @@ impl Scheduler {
     pub fn state(&self, out: OutputId) -> Option<(bool, Option<Ticks>)> {
         self.ch.iter().flatten().find(|c| c.out == out).map(|c| (c.is_on, c.changed))
     }
+
+    /// The cylinders (a bit each) that were given an injection since the last call.
+    pub fn take_injected(&mut self) -> u8 { core::mem::take(&mut self.injected) }
 
     pub fn skipped(&self) -> Skipped { self.skipped }
 
@@ -239,6 +244,7 @@ impl Scheduler {
         let on = if on.is_ahead_of(now) { on } else { now };
         (ch.on_at, ch.off_at) = (Some(on), Some(on.add(pulse)));
         self.inj[i] = Phase::Armed(start);
+        self.injected |= 1 << i;
         if let Some(mass_mg) = plan.fuel_mg {
             hal.note(Note::FuelPlanned { out: c.inj, mass_mg });
         }

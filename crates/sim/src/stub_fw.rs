@@ -250,9 +250,11 @@ impl<H: Hal> Firmware<H> for StubFirmware {
         if let (Some((sensors, ctl)), Some(s)) = (&mut self.tables, &mut self.sch) {
             let expected = ctl.expected_map(&sensors.readings());
             sensors.on_tick(hal, expected);
+            // before the new demand: the injections were made with the last one
+            let done = s.take_injected();
+            for i in (0..self.cfg.cylinders).filter(|i| done & (1 << i) != 0) { ctl.injected(i); }
             ctl.on_tick(&sensors.readings());
-            let p = ctl.plan(hal.tick_hz());
-            for i in 0..self.cfg.cylinders { s.set_plan(i, p); }
+            for i in 0..self.cfg.cylinders { s.set_plan(i, ctl.plan(i, hal.tick_hz())); }
         }
         // running: synced (the decoder drops sync when the teeth stop) and above cranking speed
         let rpm = self.rpm(hal.tick_hz());

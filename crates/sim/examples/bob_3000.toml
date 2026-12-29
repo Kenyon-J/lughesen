@@ -5,6 +5,7 @@ board = "../boards/generic.toml"
 record_events = false
 
 [engine]
+fuel_film = false   # a fixed injection plan knows nothing of the port walls
 file = "../engines/ford_bob.toml"
 pressure_cycles = [40]
 

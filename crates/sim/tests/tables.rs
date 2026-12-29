@@ -90,9 +90,11 @@ fn at(t: &str, rpm: f64, throttle: f64) -> String {
 fn report(bad: Vec<String>) { assert!(bad.is_empty(), "{bad:#?}"); }
 
 /// Nothing may ever fail these.
-fn sound(r: &Run) -> Result<(), String> {
-    for n in ["stall", "spark_phase", "coil_overdwell", "weak_spark", "crank_position", "scheduling", "sensor_false_fault", "driver_current"] {
-        if r.failed(n) { return Err(r.detail(n)); }
+fn sound(r: &Run) -> Result<(), String> { sound_but_for(r, "") }
+
+fn sound_but_for(r: &Run, but: &str) -> Result<(), String> {
+    for n in ["stall", "spark_phase", "coil_overdwell", "weak_spark", "crank_position", "scheduling", "sensor_false_fault", "driver_current", "injector_pulse"] {
+        if n != but && r.failed(n) { return Err(r.detail(n)); }
     }
     Ok(())
 }
@@ -101,33 +103,38 @@ fn sound(r: &Run) -> Result<(), String> {
 fn engines_start_and_settle_at_idle_near_their_target() {
     let jobs: Vec<_> = ENGINES.iter().flat_map(|e| CORNERS.map(|c| (*e, c))).collect();
     report(jobs.par_iter().filter_map(|&((e, th), corner)| {
-        let r = run(e, th, &format!("duration = \"19s\"\ncorner = \"{corner}\""), "", "", "");
-        // after-start enrichment is over by 17 s; the target is lambda 1
-        let l = mean(&r.lambdas(17.0, 19.0));
-        let v: Vec<f64> = r.rpm.iter().filter(|x| x.0 > 15.0).map(|x| x.1).collect();
+        let r = run(e, th, &format!("duration = \"44s\"\ncorner = \"{corner}\""), "", "", "");
+        // after-start enrichment is over by 42 s; the target is lambda 1
+        let l = mean(&r.lambdas(42.0, 44.0));
+        let v: Vec<f64> = r.rpm.iter().filter(|x| x.0 > 40.0).map(|x| x.1).collect();
         let (lo, hi) = v.iter().fold((f64::MAX, 0f64), |a, &x| (a.0.min(x), a.1.max(x)));
         println!("{e} {corner}: lambda {l:.3}, {lo:.0} to {hi:.0} rpm");
-        let tol = if corner == "typ" { 0.02 } else { 0.06 };
+        // a 10 % dead-time spread is worth 4 % of an idle pulse; closed-loop control will take it out
+        let tol = if corner == "typ" { 0.02 } else { 0.08 };
         let ok = sound(&r).and_then(|_| if (l - 1.0).abs() < tol { Ok(()) } else { Err(format!("lambda {l:.3}")) })
             .and_then(|_| if (hi - lo) / mean(&v) < 0.15 { Ok(()) } else { Err(format!("idle wanders {lo:.0} to {hi:.0} rpm")) })
-            .and_then(|_| if r.misfires(0.0).is_empty() { Ok(()) } else { Err(format!("misfires {:?}", r.misfires(0.0))) });
+            // with port walls unlike the ones tuned for, a few cycles of the start flare may be too rich or lean
+            .and_then(|_| if r.misfires(0.0).len() <= if corner == "typ" { 0 } else { 8 } && r.misfires(3.0).is_empty() { Ok(()) } else { Err(format!("misfires {:?}", r.misfires(0.0))) });
         ok.err().map(|m| format!("{e} {corner}: {m}"))
     }).collect());
 }
 
 #[test]
-fn full_load_is_fuelled_to_target_and_a_snapped_throttle_never_misfires() {
+fn full_load_is_fuelled_to_target_and_the_throttle_can_be_snapped() {
     let jobs: Vec<_> = ENGINES.iter().flat_map(|e| CORNERS.iter().flat_map(move |c| [1500.0, 5800.0].map(|n| (*e, *c, n)))).collect();
     report(jobs.par_iter().filter_map(|&((e, th), corner, rpm)| {
         // through 900 rpm: the bench's speed hold is a step
-        let then = at("3s", 900.0, th) + &at("4s", rpm, 15.0) + &at("16s", rpm, 15.0) + &at("16.1s", rpm, 83.0) + &at("17s", rpm, 83.0) + &at("17.1s", rpm, 15.0);
-        let r = run(e, th, &format!("duration = \"18s\"\ncorner = \"{corner}\""), "", &then, "");
-        let l = mean(&r.lambdas(16.6, 17.0));
-        let leanest = r.lambdas(16.0, 17.0).into_iter().fold(0.0, f64::max);
-        println!("{e} {corner} {rpm}: lambda {l:.3} at full load, leanest on opening {leanest:.2}");
+        let then = at("29s", 900.0, th) + &at("30s", rpm, 15.0) + &at("33s", rpm, 15.0) + &at("33.1s", rpm, 83.0) + &at("34s", rpm, 83.0) + &at("34.1s", rpm, 15.0);
+        let r = run(e, th, &format!("duration = \"36s\"\ncorner = \"{corner}\""), "", &then, "");
+        let l = mean(&r.lambdas(33.6, 34.0));
+        let leanest = r.lambdas(33.0, 34.0).into_iter().fold(0.0, f64::max);
+        let (opening, closing) = (r.misfires(3.0).iter().filter(|c| c.t < 34.0).count(), r.misfires(34.0).len());
+        println!("{e} {corner} {rpm}: lambda {l:.3} at full load, leanest on opening {leanest:.2}, {opening} misfires; {closing} after closing");
         let tol = if corner == "typ" { 0.02 } else { 0.06 };
         let ok = sound(&r).and_then(|_| if (l / 0.88 - 1.0).abs() < tol { Ok(()) } else { Err(format!("lambda {l:.3}")) })
-            .and_then(|_| if r.misfires(0.0).is_empty() { Ok(()) } else { Err(format!("misfires {:?}", r.misfires(0.0))) });
+            // Closing it from high speed leaves a full-load film behind: too rich to burn for a few turns of the engine, as on
+            // a real one. It must be over within a second.
+            .and_then(|_| if opening <= 2 && r.misfires(35.1).is_empty() { Ok(()) } else { Err(format!("misfires {:?}", r.misfires(3.0))) });
         ok.err().map(|m| format!("{e} {corner} {rpm}: {m}"))
     }).collect());
 }
@@ -173,16 +180,30 @@ fn idling_without_a_sensor_supply_or_manifold_sensor() {
     }).collect());
 }
 
-/// The bench engine burns every drop it is given, so cold enrichment itself cannot be judged here (design §8). The engine
-/// must still start, from cool to hot.
+/// Typical port walls, from frost to hot. The cold engines get more air, as an idle valve or electronic throttle would give:
+/// on the warm idle opening the flare pulls the manifold down so far that the film floods the engine.
 #[test]
-fn starts_from_cool_to_hot() {
-    let jobs: Vec<_> = ENGINES.iter().flat_map(|e| [20.0, 50.0, 100.0].map(|c| (*e, c))).collect();
-    report(jobs.par_iter().filter_map(|&((e, th), clt)| {
-        let r = run(e, th, "duration = \"6s\"", &format!("clt_c = {clt:.1}\niat_c = {:.1}", f64::min(clt, 35.0)), "", "");
-        println!("{e} {clt} degC: {:.0} rpm, lambda {:.2}, {} misfires", r.mean_rpm(4.0), mean(&r.lambdas(4.0, 6.0)), r.misfires(0.0).len());
-        sound(&r).and_then(|_| if r.mean_rpm(4.0) > 600.0 && (clt < 50.0 || r.misfires(0.0).is_empty()) { Ok(()) } else { Err(format!("{:.0} rpm, {} misfires", r.mean_rpm(4.0), r.misfires(0.0).len())) })
-            .err().map(|m| format!("{e} {clt} degC: {m}"))
+fn starts_from_frost_to_hot() {
+    let jobs: Vec<_> = ENGINES.iter().flat_map(|e| [(-20.0, 2.3), (0.0, 2.0), (20.0, 1.6), (50.0, 1.2), (100.0, 1.0)].map(|c| (*e, c))).collect();
+    report(jobs.par_iter().filter_map(|&((e, th), (clt, air))| {
+        let r = run(e, th * air, "duration = \"8s\"", &format!("clt_c = {clt:.1}\niat_c = {:.1}", f64::min(clt, 25.0)), "", "");
+        let l = mean(&r.lambdas(6.0, 8.0));
+        println!("{e} {clt} degC: {:.0} rpm, lambda {l:.2}, {} misfires", r.mean_rpm(6.0), r.misfires(0.0).len());
+        // a long cranking pulse is still open when a frozen engine fires and speeds up
+        let ok = if clt > 0.0 { sound(&r) } else { sound_but_for(&r, "injector_pulse") };
+        ok.and_then(|_| if r.mean_rpm(6.0) > 600.0 && (0.85..1.02).contains(&l) && r.misfires(0.0).len() <= 8 && r.misfires(3.0).is_empty() { Ok(()) }
+            else { Err(format!("{:.0} rpm, lambda {l:.2}, misfires {:?}", r.mean_rpm(6.0), r.misfires(0.0))) }).err().map(|m| format!("{e} {clt} degC: {m}"))
+    }).collect());
+}
+
+/// How wrong the tune's idea of the port walls may be (all of it at once, in units of its assumed spread) for a start at 20 degC.
+#[test]
+fn a_cool_start_forgives_a_wrong_guess_of_the_film() {
+    let jobs: Vec<_> = ENGINES.iter().flat_map(|e| [-0.5, 0.5].map(|k| (*e, k))).collect();
+    report(jobs.par_iter().filter_map(|&((e, th), k)| {
+        let margin: String = ["stick_scale", "dry_scale", "lost_scale", "rise_k"].iter().map(|p| format!("[[margin]]\nparam = \"engine.film.{p}\"\nk = {k:.1}\n")).collect();
+        let r = run(e, th * 1.6, "duration = \"5s\"", "clt_c = 20.0\niat_c = 20.0", "", &margin);
+        sound(&r).err().map(|m| format!("{e} {k}: {m}"))
     }).collect());
 }
 

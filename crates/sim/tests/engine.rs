@@ -26,7 +26,7 @@ pub fn mean(v: &[f64]) -> f64 { v.iter().sum::<f64>() / v.len() as f64 }
 
 pub fn engine_cfg(engine: &str, ecu: &str, extra: &str) -> RunConfig {
     let text = format!("duration = \"0.6s\"\nseed = 1\nboard = \"boards/generic.toml\"\nrecord_events = false\n\
-        [engine]\nfile = \"engines/{engine}\"\necu = \"{ecu}\"\n{extra}");
+        [engine]\nfile = \"engines/{engine}\"\necu = \"{ecu}\"\nfuel_film = false\n{extra}");
     RunConfig::parse(&text, "test").unwrap()
 }
 

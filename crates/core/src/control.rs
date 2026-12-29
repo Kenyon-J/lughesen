@@ -1,6 +1,6 @@
 //! From sensor values to what each cylinder should get: fuel mass, injector pulse, spark advance, dwell.
 //! Design: docs/firmware/2026-12-29-tables-design.md.
-use crate::{scheduler::Plan, sensors::Readings, table::{Curve, Table}};
+use crate::{film::{Film, FilmCal}, scheduler::Plan, sensors::Readings, table::{Curve, Table}};
 
 /// Gas constant of air, J/(kg K).
 const R_AIR: f32 = 287.05;
@@ -36,8 +36,10 @@ pub struct Injector {
     /// Dead time (ms) by battery voltage at `ref_bar`, and what each further bar across the injector adds.
     pub dead_ms: Curve<8>,
     pub dead_ms_per_bar: f32,
-    /// Shortest open time beyond the dead time that still meters.
+    /// Shortest open time beyond the dead time that still meters. Less than half of it wanted: no injection.
     pub min_ms: f32,
+    /// Longest pulse, as a share of the engine cycle: the injector must have time to close.
+    pub max_duty: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -64,6 +66,7 @@ pub struct Calibration {
     pub ivc_btdc_deg: f32,
     pub injector: Injector,
     pub inj_end_btdc_deg: f32,
+    pub film: FilmCal,
     /// By battery voltage.
     pub dwell_ms: Curve<8>,
     /// Fuel multipliers by coolant temperature. `crank` stands alone and is referred to lambda 1; `after_start` (an addition) fades to nothing over
@@ -92,10 +95,11 @@ impl Calibration {
             (self.map_estimate.valid(1.0, 500.0), "manifold pressure estimate"),
             (self.fallback_tps_pct >= 0.0 && self.fallback_tps_pct <= 100.0, "fallback throttle"),
             (self.coolant_share.valid(0.0, 1.0), "coolant share"),
-            (i.flow_mg_ms > 0.0 && i.ref_bar > 0.0 && i.rail_bar > 0.0 && i.min_ms >= 0.0 && i.dead_ms_per_bar.is_finite(), "injector"),
+            (i.flow_mg_ms > 0.0 && i.ref_bar > 0.0 && i.rail_bar > 0.0 && i.min_ms >= 0.0 && i.max_duty > 0.0 && i.max_duty < 1.0 && i.dead_ms_per_bar.is_finite(), "injector"),
             (i.dead_ms.valid(0.0, 20.0), "injector dead time"),
             (self.manifold_l > 0.0, "manifold volume"),
             (self.ivc_btdc_deg.is_finite() && self.inj_end_btdc_deg >= self.ivc_btdc_deg && self.inj_end_btdc_deg < 720.0, "end of injection"),
+            (self.film.usable(), "fuel film"),
             (self.dwell_ms.valid(0.0, 20.0), "dwell"),
             (self.crank.valid(0.0, 10.0) && self.warm_up.valid(0.0, 5.0) && self.after_start.valid(0.0, 5.0), "enrichment"),
             (self.after_start_s > 0.0, "after-start time"),
@@ -120,8 +124,9 @@ pub struct Demand {
     /// Target from the table, before enrichment.
     pub lambda: f32,
     pub enrichment: f32,
+    /// Fuel wanted in the cylinder; each injection differs from it by what the port walls take or give.
     pub fuel_mg: f32,
-    /// Whole pulse, dead time included. 0: no injection.
+    /// Whole pulse for that mass, dead time included. 0: no injection.
     pub inj_ms: f32,
     pub advance_deg: f32,
     pub dwell_ms: f32,
@@ -135,12 +140,16 @@ pub struct Controller {
     baro_kpa: f32,
     /// Manifold pressure by the filling model alone: follows the estimate with the manifold's lag.
     model_kpa: Option<f32>,
+    film: Film,
+    battery_v: f32,
+    /// One engine cycle, s.
+    cycle_s: f32,
 }
 
 impl Controller {
     pub fn new(cal: Calibration) -> Result<Self, &'static str> {
         if let Some(p) = cal.problem() { return Err(p); }
-        Ok(Controller { cal, now: Demand::default(), since_start_s: 0.0, still_ms: 0, baro_kpa: 101.3, model_kpa: None })
+        Ok(Controller { film: Film::new(cal.film), battery_v: 0.0, cycle_s: 1.0, cal, now: Demand::default(), since_start_s: 0.0, still_ms: 0, baro_kpa: 101.3, model_kpa: None })
     }
 
     fn estimate(&self, rpm: f32, tps_pct: f32) -> f32 { self.cal.map_estimate.at(rpm, tps_pct) * self.baro_kpa / 101.3 }
@@ -154,6 +163,7 @@ impl Controller {
 
     /// Every millisecond.
     pub fn on_tick(&mut self, r: &Readings) -> &Demand {
+        self.film.on_tick(r.clt_c, self.now.state == State::Running);
         let c = &self.cal;
         if r.rpm <= 0.0 {
             self.still_ms = self.still_ms.saturating_add(1);
@@ -194,7 +204,8 @@ impl Controller {
         };
         self.now = Demand { state, map_kpa: map, charge_c, air_mg, lambda, enrichment, fuel_mg, inj_ms: 0.0, advance_deg,
             dwell_ms: c.dwell_ms.at(r.battery_v) };
-        (self.now.inj_ms, self.now.fuel_mg) = self.pulse(fuel_mg, map, r.battery_v);
+        (self.battery_v, self.cycle_s) = (r.battery_v, 120.0 / r.rpm);
+        (self.now.inj_ms, self.now.fuel_mg) = self.pulse(fuel_mg);
         &self.now
     }
 
@@ -214,7 +225,8 @@ impl Controller {
     }
 
     /// Pulse length, and the fuel it gives (more than asked for below the shortest metering pulse).
-    fn pulse(&self, fuel_mg: f32, map: f32, battery_v: f32) -> (f32, f32) {
+    fn pulse(&self, fuel_mg: f32) -> (f32, f32) {
+        let (map, battery_v) = (self.now.map_kpa, self.battery_v);
         let i = &self.cal.injector;
         if fuel_mg <= 0.0 { return (0.0, 0.0); }
         let dp = match i.pressure {
@@ -222,17 +234,32 @@ impl Controller {
             FuelPressure::Fixed => (i.rail_bar + (self.baro_kpa - map) / 100.0).max(0.1),
         };
         let flow = i.flow_mg_ms * libm::sqrtf(dp / i.ref_bar);
-        let open = (fuel_mg / flow).max(i.min_ms);
+        let open = fuel_mg / flow;
+        if open < 0.5 * i.min_ms { return (0.0, 0.0); }
         let dead = (i.dead_ms.at(battery_v) + i.dead_ms_per_bar * (dp - i.ref_bar)).max(0.0);
+        let open = open.min(i.max_duty * self.cycle_s * 1e3 - dead).max(i.min_ms);
         (dead + open, open * flow)
     }
 
-    /// The present demand for the scheduler.
-    pub fn plan(&self, tick_hz: u32) -> Plan {
+    /// The pulse for cylinder `i` and the mass it injects: the demand, corrected for the fuel on its port wall.
+    fn injection(&self, i: usize) -> (f32, f32) {
+        let c = &self.cal;
+        self.pulse(self.film.compensate(i, self.now.fuel_mg, self.cycle_s, (c.inj_end_btdc_deg - c.ivc_btdc_deg) / 720.0))
+    }
+
+    /// Cylinder `i` has been given the injection last planned for it.
+    pub fn injected(&mut self, i: usize) {
+        let mg = self.injection(i).1;
+        self.film.injected(i, mg);
+    }
+
+    /// The present demand for the scheduler, for cylinder `i`.
+    pub fn plan(&self, i: usize, tick_hz: u32) -> Plan {
         let ticks = |ms: f32| (ms * 1e-3 * tick_hz as f32 + 0.5) as u32;
         let d = &self.now;
+        let (inj_ms, mg) = if d.fuel_mg > 0.0 { self.injection(i) } else { (0.0, 0.0) };
         Plan { advance_deg: d.advance_deg, dwell_ticks: ticks(d.dwell_ms), inj_end_btdc_deg: self.cal.inj_end_btdc_deg,
-            inj_ticks: ticks(d.inj_ms), fuel_mg: (d.fuel_mg > 0.0).then_some(d.fuel_mg) }
+            inj_ticks: ticks(inj_ms), fuel_mg: (mg > 0.0).then_some(mg) }
     }
 }
 
