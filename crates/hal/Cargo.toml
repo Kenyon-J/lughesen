@@ -1,0 +1,9 @@
+[package]
+name = "lughesen-hal"
+version = "0.1.0"
+description = "Hardware abstraction the Lughesen firmware core is written against"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lughesen-board.workspace = true

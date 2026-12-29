@@ -1,0 +1,8 @@
+[package]
+name = "lughesen-board"
+version = "0.1.0"
+description = "Lughesen board description: pins, alternate functions, ADC channels, output polarity and timer roles"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]

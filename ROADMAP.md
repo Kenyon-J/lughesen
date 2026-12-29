@@ -1,0 +1,113 @@
+# Lughesen firmware roadmap
+
+Living document, updated as decisions are made. Firmware: Rust / Embassy on the STM32H743 (rusEFI and Speeduino are
+used for learnings only — no ported code). This file belongs in the public firmware repo: describe functions, not
+hardware design details beyond what the generated pin/timer config needs.
+
+"The bench" below is a simulated engine and board that the firmware core is tested against; it is not in this repo.
+
+Status keys: `planned`, `in progress`, `done`. Each item names the hardware function it depends on.
+
+## Architecture decisions (fixed)
+
+- **Scheduling ("Model A"):** timer compare interrupt → direct GPIO set/reset. One 32-bit master timer captures crank and
+  cam edges and provides compare channels; overflow events go to further timers. Digital inputs are interrupt edges
+  timestamped on the master timer. Scheduling interrupts sit above all async executors, code in fast memory.
+- **Safety gating is primary protection:** the external window watchdog and the output-enable chain gate every driver.
+  Firmware must kick the watchdog within its window and may only enable outputs when healthy. Never weakened.
+- **Updates:** resident bootloader; new image from microSD or USB with the engine stopped and outputs gated, written to
+  the other flash bank, verified, then bank-swapped (old image kept as fallback). USB updates go through our bootloader
+  (the ROM bootloader cannot kick the watchdog). Images are CRC-checked; any signature check must not lock owners out of
+  installing their own builds (GPLv3 installation information): owner key enrolment or warn-only.
+- **Calibration storage:** edits in RAM, explicit "burn" to versioned, CRC-protected slots in a ring over reserved tune
+  sectors in both flash banks; a safe base map compiled in; a dated SD copy on every burn; learned values in battery-backed
+  RAM, flushed to flash at key-off. Layout described by a power-safe record, never hard-coded.
+- **Tuning interface:** TunerStudio / MegaSquirt serial protocol; the `.ini` is generated from the firmware's config
+  struct so they cannot drift.
+- **Pin and timer configuration** is generated from the hardware pin allocation, never typed by hand.
+
+## Tier 0 — optional interim (not part of this firmware)
+
+| Item | Depends on | Status |
+|---|---|---|
+| rusEFI board port in a separate repo (planned name `lughesen-rusefi`, a fork or rusEFI's custom-board template), board config only (pin map generated from the pin allocation; init hooks for the external watchdog, output enable and DBW driver mode), for the first prototype boards as interim/bring-up firmware so the author's car can run before this firmware is ready. Kept entirely separate (GPL, no code shared with this repo). Onboard wideband not supported there: bridge with a CAN wideband or narrowband until this firmware takes over | pin map, watchdog servicing, DBW driver mode | planned (optional) |
+
+## Tier 1 — core: start and run an engine
+
+| Item | Depends on | Status |
+|---|---|---|
+| Board description crate `lughesen-board`: pins, alternate functions, ADC channels, output active/idle levels and timer roles, generated from the pin allocation (never typed); host-run invariant tests | pin allocation | done |
+| Output polarity from the board description: ignition commands are active low and idle high (hardware rev E); drive every output to its idle level before asserting the output enable; constant 11 us command-to-coil delay compensation on ignition | board description, output enable | planned |
+| Crank/cam decoding (missing-tooth, multi-tooth, VR and Hall; LS 24x/58x, Ford/Mazda patterns). Must sync through cranking speed ripple: the bench shows a plain "gap > 1.5 x previous tooth" rule fails on the BOB at ~300 rpm cranking. VR: decode the conditioner's zero-crossing (falling) edge, not the arming edge, and compensate the speed-dependent phase lag (the bench shows a rising-edge decoder sparking 1.06° late at 3000 rpm) | trigger inputs, master timer | planned |
+| Injection and ignition scheduling (sequential, wasted spark, batch fallback) | Model A timers, driver outputs | planned |
+| Fuel and ignition tables (speed-density, alpha-N, blended) | sensors | planned |
+| Sensor acquisition: analog inputs (sample time per channel per the hardware report), temperature curves, sensor-supply ratiometric correction, MAP sampled at a fixed crank angle (essential on ITBs: runner pressure swings ~36 kPa per cycle at part load), range checks reported as `Note::SensorFault` | ADC | planned |
+| Safety gating: watchdog servicing, output enable, limp modes, fail-safe defaults | watchdog, output-enable chain | planned |
+| TunerStudio protocol + generated `.ini` | USB / serial | planned |
+| Calibration storage and burn (see decisions) | internal flash, backup RAM | planned |
+| Bootloader and A/B update (SD + USB) | flash banks, SD | planned |
+
+## Tier 2 — closed loop and control
+
+| Item | Depends on | Status |
+|---|---|---|
+| Onboard wideband (LSU 4.9 behind an L9780) heater and pump control, Ri temperature loop. Bench: heater off until the engine runs, V_eff ≤ 2 V until the pipe is past the dew point, then 8.5 V + 0.4 V/s to the operating point (Bosch TPI §1.6); end the condensation phase from an exhaust-heat model, not a fixed time (at idle a fixed 60 s fails once the pipe needs a quarter of its estimated spread more heat than typical); close the heater loop on the temperature read from Ri through the Bosch curve, not on Ri itself (Ri is too flat when hot for a fixed gain); set the heater on-time under the target by the L9780's measurement freeze (keep ITPT/CBT/ISPT short); clean current only once warm, STGINRC after it applies; read λ from the SPI FV conversion; STGRC also sets in rich-to-lean steps, so confirm it with RCIMP1 | L9780 on SPI, heater output | planned |
+| Closed-loop fuelling (per bank where available) | wideband (+ CAN widebands) | planned |
+| Idle control (via DBW) | DBW | planned |
+| DBW position control: PID + feed-forward bias table | DBW H-bridge, dual TPS, dual pedal | planned |
+| DBW sensor disagreement response (TPS track vs track, pedal track vs track): throttle to limp within a bounded time; bench check to add with this item | DBW, dual TPS, dual pedal | planned |
+| DBW calibration: per-throttle-body defaults, auto-cal (end-stops, spring rest position), optional step-response auto-tune; **safety limits not tunable** (sensor disagreement, limp-home, max error cut-off) | DBW | planned |
+| DBW request-led transients: schedule wall-wetting enrichment with the throttle command, shape opening rate to what fuelling can follow, pre-set ignition for the new load, pre-empt boost | DBW | planned |
+| Knock detection (per bank): angle windows from about TDC (onset is ~0–10° ATDC; a window opening at 10° misses the ringing peak), band energy with a window function (Hann keeps valve-closing bursts out of the knock bins), per-cylinder background tracked from quiet cycles and **frozen or rate-limited while knocking** (on the bench, sustained knock teaches an adaptive background to stop reporting it). Bench: 100 % of ≥ 1 bar cycles at 3000 rpm and 97 % at 6000 rpm with < 1 % false reports; start the background from a calibrated quiet level (seeding it from the first windows fails under knock at start-up) | knock front ends | planned |
+| Cold-crank tolerance: run through supply dips (ignore sensor-supply sag while cranking) | supply monitoring | planned |
+
+## Tier 3 — diagnostics
+
+| Item | Depends on | Status |
+|---|---|---|
+| Output fault reporting: open load / short to ground / short to battery per injector, ignition, aux and high-side output | output readback chain | planned |
+| Sensor-supply fault reporting | supply monitors | planned |
+| Plausibility checks (dual sensors, ranges) and fault codes | sensors | planned |
+| Logging to SD (engine data + GPS where available) | SD | planned |
+| Tuner diagnostics: commanded vs actual throttle, lambda step response, injector duty | DBW, wideband | planned |
+
+## Tier 4 — features
+
+| Item | Depends on | Status |
+|---|---|---|
+| Boost control (closed loop, barometric reference) | boost solenoid output, MAP, onboard baro | planned |
+| VVT (up to 4 cams) | cam inputs, solenoid outputs with freewheel diodes | planned |
+| Launch and traction control | vehicle/wheel speed (CAN or inputs) | planned |
+| Cruise control (DBW speed loop; dual-contact brake switch, clutch cancel, buttons or CAN keypad; cancel on any disagreement; own safety review) | DBW, vehicle speed | planned |
+| Staged / dual injection: up to 4 cyl × 2 port injectors on the injector drivers; port + DI split with an external DI box; 6+ cylinders as a special case | injector drivers | planned |
+| Flex fuel (ethanol content + fuel temperature) | frequency input | planned |
+| CAN dash / platform emulation profiles (factory cluster, ABS etc. on modern swaps) | CAN | planned |
+| Tach output with any pulses-per-revolution | tach output | planned |
+| Power-steering / A/C idle-up inputs | digital inputs | planned |
+
+## Tier 5 — accessory support (CAN modules)
+
+| Item | Status |
+|---|---|
+| Second throttle: CAN DBW module (reuses the main DBW circuit) | planned |
+| Additional widebands and EGT over CAN | planned |
+| Direct-injection driver box: injector timing out, high-pressure pump control, rail-pressure closed loop | planned |
+| Gauge driver: tacho output + motor-driven speedo cable for classic gauges; speed from gearbox pulse sender with GPS auto-calibration (tyre changes), engine-rpm/learned-gear fallback, IMU across gear changes; odometer; status LED | planned |
+| Rotary electronic oil metering pump control | future |
+
+## Bench tests for sensitive inputs (prototype)
+
+| Test | Pass | Depends on |
+|---|---|---|
+| Fixed voltage on an analogue input while all injectors and the DBW motor run hard; log the reading spread | within 1-2 ADC counts | ADC, outputs |
+| Wideband reading at full cold-start heater power, sampling synchronised vs unsynchronised to heater PWM edges | synchronised sampling removes the edge error | wideband, heater output |
+| Knock channel background with engine off, injectors and coils firing | sets the noise floor the knock threshold must clear | knock front ends |
+
+## Changelog
+
+- 2026-11-28: board description crate generated from the pin allocation (hardware rev E); output polarity item.
+- 2026-10-11: added bench tests for sensitive inputs (ground-noise and crosstalk checks from the router scorecard work).
+
+- 2026-10-10: added optional Tier 0 (rusEFI interim port on first prototypes - avoids buying an import board).
+- 2026-10-10: created from the design discussions (DBW calibration, request-led transients, cruise, staged injection,
+  accessories, cold-crank, diagnostics).
