@@ -84,6 +84,24 @@ either side may interrupt the other. Three details matter on this MCU:
 * **A timer flag is cleared first in its interrupt, with a barrier before returning.** Otherwise the write may still be on
   its way and the interrupt runs twice.
 
+### Edges that beat their withdrawal
+
+Angle loads an edge into a compare slot and may later change its mind, while Edge may make it happen at any moment. If the
+two disagree on what happened, a coil can stay on unnoticed. Linux timers have the same race, and there too the cancelling
+call reports whether it came too late [14]. Three rules settle it:
+
+* **The edge is one atomic word per slot, and whoever swaps it out has it.** So it either happens or is withdrawn, and
+  `cancel` says which (`crates/core/src/slots.rs`).
+* **A slot stays taken until its edge is withdrawn for certain or Angle has read that it fired.** The scheduler therefore
+  picks the slot, not the hardware layer. A late "slot 3 fired" can then only mean the edge Angle has in mind, and needs no
+  number.
+* **A flag without an edge means nothing.** The interrupt acts on what it swaps out, not on the timer flag alone.
+
+On the MCU a slot is loaded in this order: compare value, clear the old flag, the edge word, enable the interrupt, then read
+the counter. If the time has gone by and the word is still there, the interrupt is forced by software; otherwise the edge
+would wait for the 32-bit counter to come round. This order is reasoned, not yet tried: reports of forcing a compare on this
+family are mixed, and ST's errata sheet lists a "consecutive compare event missed" whose text is still to be read.
+
 Control copies its inputs once at the start and publishes once at the end. AUTOSAR calls this implicit communication. Logical
 Execution Time goes further and publishes at a fixed instant [6]. We do that only for the throttle drive, and only if the
 measured jitter turns out to matter.
@@ -376,9 +394,8 @@ Steps 1 and 2 are deliberately tiny. The skeleton should be right while it is st
   it.
 * **Reverse rotation.** A single crank sensor cannot see the engine rock back as it stops or kicks back. Which speed and
   tooth-acceleration limits guard the spark needs bench work.
-* **A compare slot reused too soon.** An edge can fire while Angle is withdrawing it. The note "slot 3 fired" then waits in the
-  queue while Angle gives slot 3 to another edge, and is taken for that one. The bench runs handlers in no time and cannot show
-  this. Before the dev board, each use of a slot needs its own number, carried in the note.
+* **The bench runs handlers in no time.** Races between priorities are therefore covered by unit tests that let an interrupt
+  in at every memory access or hardware call, not by the simulated engine.
 * **How much idle reserve** is worth its fuel, and whether several reserves should add up. The patents describe one reserve;
   taking the highest is our choice.
 * **A question-and-answer watchdog** on a later board would close the largest gap in section 7.
@@ -398,6 +415,7 @@ Steps 1 and 2 are deliberately tiny. The skeleton should be right while it is st
 11. EGAS Workgroup, Standardized E-Gas Monitoring Concept, version 6.0, 2015.
 12. ST RM0433 chapter 4, read through a mirror.
 13. ST AN4894, EEPROM emulation. Search excerpt only.
+14. Linux kernel, `hrtimer_try_to_cancel`: -1 when the callback is running and cannot be stopped. Search excerpt only.
 
 Also: STM32H743 datasheet DS12110 Rev 11 (erase times, memories); source of `cortex-m` 0.7.7 and `embassy-stm32` 0.6.0
 (critical section, flash erase); measurements of today's core and scheduler from this repository. Interrupt flags and

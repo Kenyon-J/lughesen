@@ -763,7 +763,7 @@ mod tests {
     fn scheduling_errors_count() {
         let mut r = Rig::new();
         let ctx = Ctx { clock: &Clock, bus: &r.bus, board: &r.board };
-        for k in &mut r.checks { k.on_schedule_error(Time::ms(1), ScheduleError::NoSlot, id("INJ1_CMD"), &ctx); }
+        for k in &mut r.checks { k.on_schedule_error(Time::ms(1), ScheduleError::SlotTaken, id("INJ1_CMD"), &ctx); }
         assert_eq!(r.finish(Time::ms(2))["scheduling"].violations, 1);
     }
 

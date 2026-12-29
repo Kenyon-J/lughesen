@@ -44,6 +44,10 @@ The MCU has fewer compare slots (6) than outputs with pending events (up to 16).
 software; the earliest edges are held in the slots, and each compare interrupt loads the next one. An edge already due is
 written directly.
 
+The scheduler picks the slot. A slot stays taken until its edge is withdrawn for certain or its interrupt has been heard of;
+an edge that fires while it is being moved counts as fired. An injection that starts in that instant ends with the moved
+plan, so its length is off by the move, one tooth's correction. Why: section 3 of the architecture design.
+
 ## 4. When things go wrong
 
 * Position withheld (tooth count in doubt): nothing new is armed, what is armed keeps its last prediction.
@@ -54,7 +58,8 @@ written directly.
 
 ## 5. Tests
 
-Unit tests against a small timer model with six slots (ripple, slot shortage, sync loss at every tooth, plan changes),
+Unit tests against a small timer model with six slots (ripple, slot shortage, sync loss at every tooth, plan changes) and
+against one where every call takes time and edges fire in the middle of the work,
 and on the bench: starts from rest on all engines with `spark_angle`, `ignition_dwell`, `scheduling` and
 `crank_position` judged, and the full existing suite with the fixture running on this scheduler.
 

@@ -39,7 +39,7 @@ Steps from the architecture design. Each one leaves every bench test passing.
 | Step | Status |
 |---|---|
 | 1. Skeleton on the bench: one tooth in, one spark out, one trivial request, through every layer (`cross`, `wires`, `capture`, `planner`, `pipeline`, `features` in `crates/core`) | done on the bench |
-| 1b. Number each use of a compare slot, so a late "fired" note cannot be taken for the next edge in that slot | planned |
+| 1b. An edge either fires or is withdrawn, and both sides know which: a compare slot stays taken until then (`slots` in `crates/core`) | done in tests |
 | 2. The same on a dev board: spark jitter (target 2 us), longest run times (Angle 20 us; Control 300 us, 500 us with interruptions), flash CRC check of a torn slot | planned |
 | 3. Move the decoder, scheduler, sensors, tables and fuel film into it | planned |
 | 4. Idle as the first feature, then overrun cut. A draft of idle exists and is rewritten as a request | planned |
@@ -156,3 +156,4 @@ Steps from the architecture design. Each one leaves every bench test passing.
 - 2026-12-29: fuel film on the bench and its compensation in the firmware; the bench engines start from -20 °C.
 - 2026-12-29: architecture reviewed against published sources and accepted; tune storage becomes two rings, one per flash bank.
 - 2026-12-29: architecture skeleton on the bench: teeth in, one spark out, one feature, through every priority.
+- 2026-12-29: edges that fire while they are being withdrawn: found leaving a coil on unnoticed, fixed, and tested by letting them.

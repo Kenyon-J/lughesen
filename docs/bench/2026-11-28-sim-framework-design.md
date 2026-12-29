@@ -83,9 +83,9 @@ The firmware core talks to hardware only through these traits; the MCU implement
 and the sim implementation turns calls into kernel events.
 
 * `Timebase`: `now() -> Ticks` on the master timer.
-* `OutputScheduler`: `schedule(output, level, at: Ticks) -> Result<Slot, NoSlot>`, `cancel(slot)`,
+* `OutputScheduler`: `schedule(slot, output, level, at: Ticks)`, `cancel(slot) -> bool` (withdrawn, or too late),
   `set_now(output, level)`. The compare interrupt writes the pin, so the edge lands at `at`
-  plus the modelled handler latency (zero latency gives the exact time). A time already in the past, or no free slot, is an error the firmware must handle; the sim also
+  plus the modelled handler latency (zero latency gives the exact time). A time already in the past, or a slot still in use, is an error the firmware must handle; the sim also
   records it.
 * Interrupt-style entry points that the HAL calls into the core: `on_capture(channel, ticks, edge)`,
   `on_exti(input, ticks, edge)`, `on_adc(batch)`, `on_compare(slot)`, `on_readback(bits)`. The sim calls them at

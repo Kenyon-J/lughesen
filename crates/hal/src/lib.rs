@@ -70,8 +70,8 @@ impl Ticks {
 pub enum ScheduleError {
     /// The requested tick is already in the past.
     InPast,
-    /// Every compare slot is in use.
-    NoSlot,
+    /// The slot still holds an edge, or there is no such slot.
+    SlotTaken,
 }
 
 /// Facts the firmware reports for logging and for the simulator's checks. A no-op on the MCU unless logging.
@@ -99,9 +99,14 @@ pub trait Timebase {
 }
 
 pub trait OutputScheduler {
-    /// Drive `out` to `level` when the master timer reaches `at`.
-    fn schedule(&mut self, out: OutputId, level: Level, at: Ticks) -> Result<Slot, ScheduleError>;
-    fn cancel(&mut self, slot: Slot);
+    /// Drive `out` to `level` when the master timer reaches `at`, and tell `Firmware::on_compare`. The caller picks
+    /// the slot, because only the caller knows which `on_compare` it has yet to hear. An edge whose time goes by
+    /// while it is being loaded happens at once, not a turn of the counter later.
+    fn schedule(&mut self, slot: Slot, out: OutputId, level: Level, at: Ticks) -> Result<(), ScheduleError>;
+    /// Withdraw the edge in `slot`. True: it will not happen. False: it already has, or there was none; if it has, its
+    /// `on_compare` is on the way and the slot must not be used again before then.
+    #[must_use]
+    fn cancel(&mut self, slot: Slot) -> bool;
     fn set_now(&mut self, out: OutputId, level: Level);
 }
 

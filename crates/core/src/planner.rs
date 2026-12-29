@@ -64,8 +64,9 @@ impl<'a> Planner<'a> {
     /// Edges were lost, so neither the position nor the state of the coil can be trusted. Coil off, and begin anew.
     fn start_again<H: Timebase + OutputScheduler>(&mut self, hal: &mut H) {
         self.lost = self.events.lost();
+        // in this order: once nothing more can fire, what has fired is in the queue
+        for i in 0..self.cfg.scheduler.slots { let _ = hal.cancel(Slot(i)); }
         while self.events.pop().is_some() {}
-        for i in 0..self.cfg.scheduler.slots { hal.cancel(Slot(i)); }
         let coil = self.cfg.cylinder.ign;
         hal.set_now(coil, coil.output().idle);
         if let Some((decoder, scheduler)) = Self::fresh(&self.cfg) { (self.decoder, self.scheduler) = (decoder, scheduler); }

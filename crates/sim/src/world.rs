@@ -345,7 +345,8 @@ impl<F: Firmware<SimHal>> World<F> {
                     self.fw.on_input_edge(&mut self.hal, input, at, level);
                 }
                 Isr::Compare(slot) => {
-                    if let Some(c) = self.hal.slots[slot.0 as usize].take() {
+                    // not an edge put in the slot since this interrupt became pending
+                    if let Some(c) = self.hal.slots[slot.0 as usize].take_if(|c| c.fired) {
                         self.bus.set(t, self.pins[c.out.0 as usize], level_value(c.level));
                         self.fw.on_compare(&mut self.hal, slot);
                     }
@@ -452,6 +453,8 @@ mod tests {
         schedule_at_init: Option<u32>,
         readback_at_tick: Option<u32>,
         past_at_init: bool,
+        /// At the first tick, move the edge in slot 0 this far ahead.
+        move_at_tick: Option<u32>,
     }
 
     impl<H: Hal> Firmware<H> for Probe {
@@ -459,10 +462,10 @@ mod tests {
             let inj = OutputId::find("INJ1_CMD").unwrap();
             if let Some(d) = self.schedule_at_init {
                 let at = hal.now().add(d);
-                hal.schedule(inj, Level::High, at).unwrap();
+                hal.schedule(Slot(0), inj, Level::High, at).unwrap();
             }
             if self.past_at_init {
-                let _ = hal.schedule(inj, Level::High, Ticks(u32::MAX));
+                let _ = hal.schedule(Slot(1), inj, Level::High, Ticks(u32::MAX));
             }
         }
         fn on_input_edge(&mut self, _h: &mut H, input: InputId, at: Ticks, level: Level) {
@@ -475,6 +478,10 @@ mod tests {
             self.ticks += 1;
             if Some(self.ticks) == self.readback_at_tick {
                 hal.start_readback();
+            }
+            if let Some(d) = self.move_at_tick.take() {
+                assert!(hal.cancel(Slot(0)));
+                hal.schedule(Slot(0), OutputId::find("INJ1_CMD").unwrap(), Level::High, hal.now().add(d)).unwrap();
             }
         }
         fn on_readback(&mut self, _h: &mut H, bits: u32) { self.bits.push(bits); }
@@ -508,6 +515,16 @@ mod tests {
         let log = log.borrow();
         let e = log.iter().find(|(n, c)| n == "pin.INJ1_CMD" && c.value == 1.0).unwrap();
         assert_eq!(e.1.t, Time::us(10) + Time::ns(200));
+    }
+
+    /// The tick and the edge fall due together and the tick runs first, with the compare interrupt already pending.
+    #[test]
+    fn a_pending_compare_does_not_take_the_next_edge_in_its_slot() {
+        let p = Probe { schedule_at_init: Some(100_000), move_at_tick: Some(5000), ..Default::default() };
+        let (mut w, log, _) = world(p, Time::ms(2), vec![]);
+        w.run().unwrap();
+        let edges: Vec<Time> = log.borrow().iter().filter(|(n, c)| n == "pin.INJ1_CMD" && c.value == 1.0).map(|e| e.1.t).collect();
+        assert_eq!(edges, [Time::us(1050) + Time::ns(400)]);
     }
 
     #[test]

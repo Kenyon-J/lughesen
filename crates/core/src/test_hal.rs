@@ -19,14 +19,14 @@ impl Timebase for Hal {
     fn tick_hz(&self) -> u32 { 1_000_000 }
 }
 impl OutputScheduler for Hal {
-    fn schedule(&mut self, out: OutputId, level: Level, at: Ticks) -> Result<Slot, ScheduleError> {
+    fn schedule(&mut self, slot: Slot, out: OutputId, level: Level, at: Ticks) -> Result<(), ScheduleError> {
         assert!(at.is_ahead_of(self.now()), "scheduled in the past");
-        let i = self.slots.iter().position(|s| s.is_none()).expect("more edges than slots");
-        self.slots[i] = Some((out, level, at));
+        let held = self.slots[slot.0 as usize].replace((out, level, at));
+        assert_eq!(held, None, "slot used twice");
         self.most = self.most.max(self.slots.iter().flatten().count());
-        Ok(Slot(i as u8))
+        Ok(())
     }
-    fn cancel(&mut self, s: Slot) { self.slots[s.0 as usize] = None; }
+    fn cancel(&mut self, s: Slot) -> bool { self.slots[s.0 as usize].take().is_some() }
     fn set_now(&mut self, out: OutputId, level: Level) { self.write(out, level); }
 }
 impl Telemetry for Hal { fn note(&mut self, _: Note) {} }

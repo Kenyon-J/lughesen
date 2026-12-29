@@ -59,7 +59,8 @@ struct Channel {
     off_at: Option<Ticks>,
     is_on: bool,
     changed: Option<Ticks>,
-    /// The edge held in a compare slot: slot, time, switching on.
+    /// The edge held in a compare slot: slot, time, switching on. The slot is ours until the edge is withdrawn for
+    /// certain or we have heard that it fired.
     loaded: Option<(Slot, Ticks, bool)>,
 }
 
@@ -281,6 +282,11 @@ impl Scheduler {
         true
     }
 
+    fn free_slot(&self) -> Option<Slot> {
+        let taken = |s| self.ch.iter().flatten().any(|c| c.loaded.is_some_and(|l| l.0 == s));
+        (0..self.cfg.slots).map(Slot).find(|s| !taken(*s))
+    }
+
     /// Bring the compare slots in line with the plan: write what is due, hold the earliest edges.
     fn pump<H: Timebase + OutputScheduler>(&mut self, hal: &mut H) {
         let now = hal.now();
@@ -289,10 +295,10 @@ impl Scheduler {
         let due = |t: Ticks| !t.is_ahead_of(soon);
         for ch in self.ch.iter_mut().flatten() {
             if let Some((slot, t, on)) = ch.loaded {
-                if ch.next() == Some((t, on)) || due(t) {
+                // an edge that beat us to it stays until we hear of it
+                if ch.next() == Some((t, on)) || !hal.cancel(slot) {
                     continue;
                 }
-                hal.cancel(slot);
                 ch.loaded = None;
             }
             while let Some((t, on)) = ch.next().filter(|n| due(n.0)) {
@@ -313,16 +319,16 @@ impl Scheduler {
                 let last = self.ch.iter().enumerate().filter_map(|(k, c)| c.as_ref().and_then(|c| c.loaded).map(|l| (k, l)))
                     .max_by_key(|(_, l)| ahead(l.1));
                 let Some((v, (slot, t, _))) = last else { return };
-                if ahead(t) <= a || due(t) {
+                if ahead(t) <= a || due(t) || !hal.cancel(slot) {
                     return;
                 }
-                hal.cancel(slot);
                 if let Some(c) = &mut self.ch[v] { c.loaded = None; }
             }
+            let Some(slot) = self.free_slot() else { return };
             let Some(ch) = &mut self.ch[k] else { return };
             let Some((t, on)) = ch.next() else { return };
-            match hal.schedule(ch.out, ch.level(on), t) {
-                Ok(slot) => ch.loaded = Some((slot, t, on)),
+            match hal.schedule(slot, ch.out, ch.level(on), t) {
+                Ok(()) => ch.loaded = Some((slot, t, on)),
                 // cannot happen with `slots` set to what the hardware has; the next compare or tooth tries again
                 Err(_) => return,
             }
@@ -330,5 +336,7 @@ impl Scheduler {
     }
 }
 
+#[cfg(test)]
+mod race_tests;
 #[cfg(test)]
 mod tests;

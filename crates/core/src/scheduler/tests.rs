@@ -3,7 +3,7 @@ use crate::{decoder::{CamConfig, DecoderConfig, Event}, test_hal::Hal};
 
 const N: usize = 8;
 
-fn cylinders() -> Vec<Cylinder> {
+pub fn cylinders() -> Vec<Cylinder> {
     (0..N).map(|i| Cylinder { ign: OutputId::find(&format!("IGN{}_CMD", i + 1)).unwrap(),
         inj: OutputId::find(&format!("INJ{}_CMD", i + 1)).unwrap(), tdc_deg: i as f32 * 90.0 }).collect()
 }

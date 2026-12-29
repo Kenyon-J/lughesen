@@ -73,15 +73,18 @@ impl Timebase for SimHal {
 }
 
 impl OutputScheduler for SimHal {
-    fn schedule(&mut self, out: OutputId, level: Level, at: Ticks) -> Result<Slot, ScheduleError> {
+    fn schedule(&mut self, slot: Slot, out: OutputId, level: Level, at: Ticks) -> Result<(), ScheduleError> {
         let r = if !at.is_ahead_of(self.now()) {
             Err(ScheduleError::InPast)
-        } else if let Some(i) = self.slots.iter().position(|s| s.is_none()) {
-            let t = self.time_of(at).max(self.now);
-            self.slots[i] = Some(Compare { at: t, out, level, fired: false });
-            Ok(Slot(i as u8))
         } else {
-            Err(ScheduleError::NoSlot)
+            let t = self.time_of(at).max(self.now);
+            match self.slots.get_mut(slot.0 as usize) {
+                Some(s @ None) => {
+                    *s = Some(Compare { at: t, out, level, fired: false });
+                    Ok(())
+                }
+                _ => Err(ScheduleError::SlotTaken),
+            }
         };
         if let Err(e) = r {
             self.errors.push((self.now, e, out));
@@ -89,11 +92,8 @@ impl OutputScheduler for SimHal {
         r
     }
 
-    fn cancel(&mut self, slot: Slot) {
-        if let Some(s) = self.slots.get_mut(slot.0 as usize) {
-            *s = None;
-        }
-    }
+    /// The pin is written when the compare interrupt runs, so until then an edge can still be withdrawn.
+    fn cancel(&mut self, slot: Slot) -> bool { self.slots.get_mut(slot.0 as usize).is_some_and(|s| s.take().is_some()) }
 
     fn set_now(&mut self, out: OutputId, level: Level) { self.pin_writes.push((out, crate::paths::level_value(level))); }
 }
@@ -156,13 +156,14 @@ mod tests {
         h.now = Time(12_345); // 1.2345 ticks of 10 ns
         assert_eq!(h.now(), Ticks(1));
         let inj = OutputId::find("INJ1_CMD").unwrap();
-        let s = h.schedule(inj, Level::High, Ticks(101)).unwrap();
-        assert_eq!(h.slots[s.0 as usize].unwrap().at, Time::ns(1010));
-        h.schedule(inj, Level::Low, Ticks(200)).unwrap();
-        assert_eq!(h.schedule(inj, Level::Low, Ticks(300)), Err(ScheduleError::NoSlot));
-        h.cancel(s);
-        assert_eq!(h.schedule(inj, Level::Low, Ticks(0)), Err(ScheduleError::InPast));
-        assert_eq!(h.errors.len(), 2);
+        h.schedule(Slot(1), inj, Level::High, Ticks(101)).unwrap();
+        assert_eq!(h.slots[1].unwrap().at, Time::ns(1010));
+        assert_eq!(h.schedule(Slot(1), inj, Level::Low, Ticks(300)), Err(ScheduleError::SlotTaken));
+        assert_eq!(h.schedule(Slot(2), inj, Level::Low, Ticks(300)), Err(ScheduleError::SlotTaken));
+        assert!(h.cancel(Slot(1)));
+        assert!(!h.cancel(Slot(1)) && !h.cancel(Slot(2)));
+        assert_eq!(h.schedule(Slot(0), inj, Level::Low, Ticks(0)), Err(ScheduleError::InPast));
+        assert_eq!(h.errors.len(), 3);
         assert_eq!(h.ticks_at(Time(42_949_672_960_000 + 10_000)), Ticks(1)); // wrap after 2^32 ticks
     }
 
