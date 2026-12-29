@@ -1,5 +1,6 @@
 //! Control priority: sense, judge, ask, decide, limit, act; then earn the watchdog. Design section 5.
-use crate::{features::Features, request::{Decision, decide}, wires::{PlanIn, Position, PositionOut, SparkPlan}};
+use crate::{features::Features, request::{Decision, decide}, scheduler::{MAX_CYLINDERS, Plan},
+    wires::{PlanIn, Position, PositionOut}};
 use lughesen_hal::Watchdog;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,7 +68,7 @@ impl<'a> Pipeline<'a> {
         flow.pass(Stage::Decide);
         let plan = limit(self.decision, &self.facts, self.cfg.dwell_ticks);
         flow.pass(Stage::Limit);
-        self.plan.write(plan);
+        self.plan.write([plan; MAX_CYLINDERS]);
         flow.pass(Stage::Act);
 
         let angle_ran = position.runs != self.angle_runs;
@@ -97,11 +98,12 @@ fn judge(was: EngineState, p: Position) -> Facts {
 }
 
 /// LIMIT: the same decision or less.
-fn limit(d: Decision, facts: &Facts, dwell_ticks: u32) -> SparkPlan {
+fn limit(d: Decision, facts: &Facts, dwell_ticks: u32) -> Plan {
     let allowed = facts.state != EngineState::Stopped && !d.spark_btdc.is_nan();
-    SparkPlan {
-        btdc: d.spark_btdc.clamp(*SPARK_BTDC.start(), *SPARK_BTDC.end()),
+    Plan {
+        advance_deg: d.spark_btdc.clamp(*SPARK_BTDC.start(), *SPARK_BTDC.end()),
         dwell_ticks: if allowed { dwell_ticks } else { 0 },
+        ..Plan::default()
     }
 }
 

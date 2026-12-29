@@ -17,7 +17,7 @@ fn flow_accepts_only_every_stage_once_in_order() {
 }
 
 fn judged(states: &[(f32, bool)]) -> EngineState {
-    states.iter().fold(EngineState::Stopped, |was, &(rpm, phased)| judge(was, Position { rpm, phased, runs: 0 }).state)
+    states.iter().fold(EngineState::Stopped, |was, &(rpm, phased)| judge(was, Position { rpm, phased, ..Position::default() }).state)
 }
 
 #[test]
@@ -34,9 +34,9 @@ fn the_engine_state_follows_speed_and_position() {
 #[test]
 fn limits_hold_whatever_was_decided() {
     let plan = |spark_btdc, state| limit(Decision { spark_btdc, spark_by: None }, &Facts { state, rpm: 1000.0 }, 3000);
-    assert_eq!(plan(20.0, EngineState::Running), SparkPlan { btdc: 20.0, dwell_ticks: 3000 });
-    assert_eq!(plan(90.0, EngineState::Running).btdc, 45.0);
-    assert_eq!(plan(f32::NEG_INFINITY, EngineState::Running).btdc, -10.0);
+    assert_eq!(plan(20.0, EngineState::Running), Plan { advance_deg: 20.0, dwell_ticks: 3000, ..Plan::default() });
+    assert_eq!(plan(90.0, EngineState::Running).advance_deg, 45.0);
+    assert_eq!(plan(f32::NEG_INFINITY, EngineState::Running).advance_deg, -10.0);
     assert_eq!(plan(f32::NAN, EngineState::Running).dwell_ticks, 0, "no spark rather than one at an unknown angle");
     assert_eq!(plan(20.0, EngineState::Stopped).dwell_ticks, 0);
 }

@@ -65,6 +65,8 @@ struct Channel {
 }
 
 impl Channel {
+    fn new(out: OutputId) -> Self { Channel { out, on_at: None, off_at: None, is_on: false, changed: None, loaded: None } }
+
     /// The next edge: time, switching on.
     fn next(&self) -> Option<(Ticks, bool)> { self.on_at.map(|t| (t, true)).or(self.off_at.map(|t| (t, false))) }
 
@@ -112,12 +114,11 @@ impl Scheduler {
         if !ok {
             return None;
         }
-        let channel = |out| Some(Channel { out, on_at: None, off_at: None, is_on: false, changed: None, loaded: None });
         let (mut cyl, mut ch) = ([None; MAX_CYLINDERS], [None; CHANNELS]);
         for (i, c) in cylinders.iter().enumerate() {
             cyl[i] = Some(*c);
-            ch[2 * i] = channel(c.ign);
-            ch[2 * i + 1] = channel(c.inj);
+            ch[2 * i] = Some(Channel::new(c.ign));
+            ch[2 * i + 1] = Some(Channel::new(c.inj));
         }
         Some(Scheduler { cfg, cyl, plan: [Plan::default(); MAX_CYLINDERS], spark: [Phase::Waiting; MAX_CYLINDERS],
             inj: [Phase::Waiting; MAX_CYLINDERS], inj_pos: [0.0; MAX_CYLINDERS], ch, skipped: Skipped::default(), injected: 0 })
@@ -263,6 +264,17 @@ impl Scheduler {
         self.pump(hal);
     }
 
+    /// Withdraw everything and turn every output off, whatever its state was thought to be. The plans stay.
+    pub fn start_again<H: Timebase + OutputScheduler>(&mut self, hal: &mut H) {
+        for i in 0..self.cfg.slots { let _ = hal.cancel(Slot(i)); }
+        for ch in self.ch.iter_mut().flatten() {
+            hal.set_now(ch.out, ch.level(false));
+            *ch = Channel { changed: Some(hal.now()), ..Channel::new(ch.out) };
+        }
+        self.spark = [Phase::Waiting; MAX_CYLINDERS];
+        self.inj = [Phase::Waiting; MAX_CYLINDERS];
+    }
+
     /// A compare fired. Returns false when the slot is not one of ours.
     pub fn on_compare<H: Timebase + OutputScheduler>(&mut self, hal: &mut H, slot: Slot) -> bool {
         let now = hal.now();
@@ -339,4 +351,4 @@ impl Scheduler {
 #[cfg(test)]
 mod race_tests;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

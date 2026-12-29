@@ -1,11 +1,10 @@
-//! Fixed-schedule firmware used as a fixture for the bench: the firmware core's crank decoder and scheduler
-//! with a fixed plan, watchdog kicks, readback-based fault detection. S4 replaces it with the real core.
+//! The bench's firmware: the core's Edge and Angle parts, joined as on the MCU, under a stand-in for Control that has a
+//! fixed plan or the core's sensors and tables. Around them, fixtures the core does not have yet: watchdog kicks,
+//! readback-based fault detection, knock windows and the wideband driver.
 use crate::boardfile::Board;
 use lughesen_board::{self as lb, Level};
-use lughesen_core::control::Controller;
-use lughesen_core::sensors::Sensors;
-use lughesen_core::decoder::{CamConfig, Decoder, DecoderConfig, Event};
-use lughesen_core::scheduler::{Cylinder, Plan, Scheduler, SchedulerConfig};
+use lughesen_core::{capture::Capture, control::Controller, decoder::{CamConfig, Decoder, DecoderConfig}, planner::{Planner, PlannerConfig},
+    scheduler::{Cylinder, MAX_CYLINDERS, Plan, Scheduler, SchedulerConfig}, sensors::Sensors, wires::{PlanIn, PositionOut, Wires}};
 use lughesen_hal::*;
 
 #[derive(Clone, Debug)]
@@ -70,6 +69,16 @@ impl StubConfig {
     }
 }
 
+/// The core's parts and Control's ends of the wires.
+struct Parts {
+    capture: Capture<'static>,
+    planner: Planner<'static>,
+    position: PositionOut<'static>,
+    plan: PlanIn<'static>,
+    /// Injections per cylinder already told to the tables.
+    injections: [u8; MAX_CYLINDERS],
+}
+
 pub struct StubFirmware {
     cfg: StubConfig,
     inj: Vec<OutputId>,
@@ -79,8 +88,7 @@ pub struct StubFirmware {
     cam: Option<InputId>,
     rb: Vec<OutputId>,
     /// Set at `init`; none for a wheel the decoder does not know (the plant is driven by the ideal ECU).
-    dec: Option<Decoder>,
-    sch: Option<Scheduler>,
+    parts: Option<Parts>,
     tables: Option<(Sensors, Controller)>,
     ms: u32,
     mismatch: Vec<u8>,
@@ -102,8 +110,7 @@ impl StubFirmware {
             crank: InputId::find("TRIG_CRANK"),
             cam: InputId::find("TRIG_CAM1"),
             rb: board.readback_order.iter().map(|&i| OutputId(board.outputs[i].id as u8)).collect(),
-            dec: None,
-            sch: None,
+            parts: None,
             tables: cfg.tune.as_ref().map(|t| (Sensors::new(t.sensors), Controller::new(t.cal).expect("a calibration the core accepts"))),
             ms: 0,
             mismatch: vec![0; 32],
@@ -121,7 +128,7 @@ impl StubFirmware {
 
     /// Engine speed from the crank decoder, rpm (0 until synced).
     fn rpm(&self, tick_hz: u32) -> f64 {
-        self.dec.as_ref().filter(|d| d.phased()).map_or(0.0, |d| d.rpm(tick_hz) as f64)
+        self.decoder().filter(|d| d.phased()).map_or(0.0, |d| d.rpm(tick_hz) as f64)
     }
 
     fn arm_knock<H: Hal>(&mut self, hal: &mut H, angle: f64, span: f64, at: Ticks, ticks_per_deg: f64) {
@@ -148,30 +155,26 @@ impl StubFirmware {
     fn tdc(&self, cyl: usize) -> f64 { self.cfg.tdc_deg[cyl] }
 
     /// The crank decoder, once `init` has run.
-    pub fn decoder(&self) -> Option<&Decoder> { self.dec.as_ref() }
+    pub fn decoder(&self) -> Option<&Decoder> { self.parts.as_ref().map(|p| p.planner.decoder()) }
 
     /// The scheduler, once `init` has run.
-    pub fn scheduler(&self) -> Option<&Scheduler> { self.sch.as_ref() }
+    pub fn scheduler(&self) -> Option<&Scheduler> { self.parts.as_ref().map(|p| p.planner.scheduler()) }
 
     /// The sensors and the table controller, when the run uses them.
     pub fn tables(&self) -> Option<&(Sensors, Controller)> { self.tables.as_ref() }
 
-    /// Position lost: the scheduler starts nothing new and ends what is on.
-    fn on_decoder_event<H: Hal>(&mut self, hal: &mut H, e: Event) {
-        if !matches!(e, Event::Lost(_)) {
-            return;
-        }
-        if let Some(s) = &mut self.sch {
-            s.on_position_lost(hal);
-        }
+    /// Edge priority, then Angle, which it wakes.
+    fn edge<H: Hal>(&mut self, hal: &mut H, note: impl FnOnce(&mut Capture)) {
+        let Some(p) = &mut self.parts else { return };
+        note(&mut p.capture);
+        p.planner.run(hal);
     }
 
     fn on_tooth<H: Hal>(&mut self, hal: &mut H, at: Ticks) {
-        let Some(e) = self.dec.as_mut().map(|d| d.on_crank_edge(at)) else { return };
-        self.on_decoder_event(hal, e);
-        let (Some(d), Some(s)) = (&self.dec, &mut self.sch) else { return };
+        self.edge(hal, |c| c.crank(at));
+        let Some(p) = &self.parts else { return };
+        let d = p.planner.decoder();
         if let Some((sensors, _)) = &mut self.tables { sensors.on_tooth(hal, d); }
-        s.on_tooth(hal, d);
         let Some(w) = d.window() else { return };
         if let Some(angle_deg) = d.cycle_deg(hal.now()) {
             hal.note(Note::CrankPosition { angle_deg });
@@ -185,7 +188,7 @@ impl<H: Hal> Firmware<H> for StubFirmware {
         if self.cfg.teeth > 0 {
             let hz = hal.tick_hz();
             let edge = if self.cfg.crank_falling { self.pitch() / 2.0 } else { 0.0 };
-            self.dec = Some(Decoder::new(DecoderConfig {
+            let decoder = DecoderConfig {
                 teeth: self.cfg.teeth as u16,
                 missing: self.cfg.missing as u16,
                 first_tooth_deg: (self.cfg.rev0_tooth_deg + edge) as f32,
@@ -193,21 +196,23 @@ impl<H: Hal> Firmware<H> for StubFirmware {
                 gaps_to_sync: 2,
                 sensor_delay_ticks: (self.cfg.crank_delay_us * 1e-6 * hz as f64).round() as u32,
                 stall_ticks: hz / 4,
-            }).expect("a wheel the decoder supports"));
+            };
             let ticks = |us: f64| (us * 1e-6 * hz as f64).round() as u32;
             let cyl: Vec<Cylinder> = (0..self.cfg.cylinders).map(|i| Cylinder { ign: self.ign[i], inj: self.inj[i], tdc_deg: self.tdc(i) as f32 }).collect();
-            let mut sch = Scheduler::new(SchedulerConfig {
+            let scheduler = SchedulerConfig {
                 slots: lb::TIMERS.iter().filter(|t| t.role == lb::TimerRole::CompareSlot).count() as u8,
                 ign_delay_ticks: ticks(self.cfg.ign_delay_us),
                 min_dwell_ticks: ticks(1050.0),
                 max_dwell_ticks: ticks(7500.0),
                 max_duty: 0.85,
-            }, &cyl).expect("a schedule the core supports");
-            for i in 0..cyl.len() {
-                sch.set_plan(i, Plan { advance_deg: self.cfg.advance_deg as f32, dwell_ticks: ticks(self.cfg.dwell_us),
-                    inj_end_btdc_deg: self.cfg.inj_end_btdc_deg as f32, inj_ticks: ticks(self.cfg.inj_us), fuel_mg: self.cfg.planned_fuel_mg });
-            }
-            self.sch = Some(sch);
+            };
+            // one firmware per run, for the length of the run
+            let ends = Box::leak(Box::<Wires>::default()).split();
+            let (position, mut plan) = ends.control;
+            plan.write([Plan { advance_deg: self.cfg.advance_deg as f32, dwell_ticks: ticks(self.cfg.dwell_us),
+                inj_end_btdc_deg: self.cfg.inj_end_btdc_deg as f32, inj_ticks: ticks(self.cfg.inj_us), fuel_mg: self.cfg.planned_fuel_mg }; MAX_CYLINDERS]);
+            self.parts = Some(Parts { capture: Capture::new(ends.edge), position, plan, injections: [0; MAX_CYLINDERS],
+                planner: Planner::new(PlannerConfig { decoder, scheduler }, &cyl, ends.angle).expect("a wheel and a schedule the core supports") });
         }
         for o in lb::INJ.iter().chain(&lb::IGN).chain(&lb::LS).chain(&lb::HS) {
             if let Some(id) = OutputId::find(o.name) {
@@ -225,16 +230,12 @@ impl<H: Hal> Firmware<H> for StubFirmware {
     fn on_input_edge(&mut self, hal: &mut H, input: InputId, at: Ticks, level: Level) {
         if Some(input) == self.crank && (level == Level::Low) == self.cfg.crank_falling {
             self.on_tooth(hal, at);
-        } else if Some(input) == self.cam && level == Level::High && let Some(d) = &mut self.dec {
-            d.on_cam_edge(at);
+        } else if Some(input) == self.cam && level == Level::High {
+            self.edge(hal, |c| c.cam(at));
         }
     }
 
-    fn on_compare(&mut self, hal: &mut H, slot: Slot) {
-        if let Some(s) = &mut self.sch {
-            s.on_compare(hal, slot);
-        }
-    }
+    fn on_compare(&mut self, hal: &mut H, slot: Slot) { self.edge(hal, |c| c.fired(slot)); }
 
     fn on_tick(&mut self, hal: &mut H) {
         self.ms += 1;
@@ -244,17 +245,18 @@ impl<H: Hal> Firmware<H> for StubFirmware {
         if self.ms.is_multiple_of(self.cfg.readback_every_ms) {
             hal.start_readback();
         }
-        if let Some(e) = self.dec.as_mut().map(|d| d.on_tick(hal.now())) {
-            self.on_decoder_event(hal, e);
-        }
-        if let (Some((sensors, ctl)), Some(s)) = (&mut self.tables, &mut self.sch) {
-            let expected = ctl.expected_map(&sensors.readings());
-            sensors.on_tick(hal, expected);
-            // before the new demand: the injections were made with the last one
-            let done = s.take_injected();
-            for i in (0..self.cfg.cylinders).filter(|i| done & (1 << i) != 0) { ctl.injected(i); }
-            ctl.on_tick(&sensors.readings());
-            for i in 0..self.cfg.cylinders { s.set_plan(i, ctl.plan(i, hal.tick_hz())); }
+        if let Some(p) = &mut self.parts {
+            if let Some((sensors, ctl)) = &mut self.tables {
+                let expected = ctl.expected_map(&sensors.readings());
+                sensors.on_tick(hal, expected);
+                // before the new demand: the injections were made with the last one
+                let given = p.position.read().injections;
+                for i in (0..self.cfg.cylinders).filter(|&i| given[i] != p.injections[i]) { ctl.injected(i); }
+                p.injections = given;
+                ctl.on_tick(&sensors.readings());
+                p.plan.write(core::array::from_fn(|i| ctl.plan(i, hal.tick_hz())));
+            }
+            p.planner.run(hal);
         }
         // running: synced (the decoder drops sync when the teeth stop) and above cranking speed
         let rpm = self.rpm(hal.tick_hz());
@@ -279,7 +281,7 @@ impl<H: Hal> Firmware<H> for StubFirmware {
         let now = hal.now();
         let settle = (self.cfg.settle_us * 1e-6 * hal.tick_hz() as f64) as u32;
         for (b, &out) in self.rb.iter().enumerate() {
-            let (on, changed) = self.sch.as_ref().and_then(|s| s.state(out)).unwrap_or((false, None));
+            let (on, changed) = self.scheduler().and_then(|s| s.state(out)).unwrap_or((false, None));
             if changed.is_some_and(|lc| now.since(lc) < settle) {
                 continue;
             }

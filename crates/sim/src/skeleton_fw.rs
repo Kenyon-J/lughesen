@@ -56,13 +56,13 @@ impl SkeletonFirmware {
                 max_dwell_ticks: ticks(7500.0),
                 max_duty: 0.85,
             },
-            cylinder: Cylinder { ign: find(&lb::IGN[0]), inj: find(&lb::INJ[0]), tdc_deg: self.plant.tdc_deg[0] as f32 },
         };
+        let cylinder = Cylinder { ign: find(&lb::IGN[0]), inj: find(&lb::INJ[0]), tdc_deg: self.plant.tdc_deg[0] as f32 };
         // one firmware per run, for the length of the run
         let ends = Box::leak(Box::<Wires>::default()).split();
         Parts {
             capture: Capture::new(ends.edge),
-            planner: Planner::new(cfg, ends.angle).expect("a wheel and a schedule the core supports"),
+            planner: Planner::new(cfg, &[cylinder], ends.angle).expect("a wheel and a schedule the core supports"),
             pipeline: Pipeline::new(PipelineConfig { table_btdc: TABLE_BTDC, dwell_ticks: ticks(3000.0), kick_every: 10 }, ends.control),
         }
     }

@@ -8,11 +8,11 @@ pub fn cylinders() -> Vec<Cylinder> {
         inj: OutputId::find(&format!("INJ{}_CMD", i + 1)).unwrap(), tdc_deg: i as f32 * 90.0 }).collect()
 }
 
-fn scfg() -> SchedulerConfig {
+pub fn scfg() -> SchedulerConfig {
     SchedulerConfig { slots: 6, ign_delay_ticks: 0, min_dwell_ticks: 500, max_dwell_ticks: 8000, max_duty: 0.85 }
 }
 
-fn plan() -> Plan { Plan { advance_deg: 13.0, dwell_ticks: 3000, inj_end_btdc_deg: 400.0, inj_ticks: 4000, fuel_mg: None } }
+pub fn plan() -> Plan { Plan { advance_deg: 13.0, dwell_ticks: 3000, inj_end_btdc_deg: 400.0, inj_ticks: 4000, fuel_mg: None } }
 
 struct Rig { hal: Hal, dec: Decoder, sch: Scheduler, angle: f64, track: Vec<(u32, f64)>, t: f64, frozen: bool }
 
