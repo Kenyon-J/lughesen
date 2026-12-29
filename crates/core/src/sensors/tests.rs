@@ -1,6 +1,7 @@
 use super::*;
+use crate::turn::Share;
 
-struct Hal { adc: [u16; 32], faults: Vec<&'static str>, now: u32 }
+struct Hal { adc: [u16; 32], faults: Vec<&'static str> }
 impl Adc for Hal {
     fn adc(&self, ch: AnalogId) -> u16 { self.adc[ch.0 as usize] }
     fn adc_vref(&self) -> f32 { 3.3 }
@@ -8,11 +9,6 @@ impl Adc for Hal {
 impl Telemetry for Hal {
     fn note(&mut self, n: Note) { if let Note::SensorFault { ch } = n { self.faults.push(ch.analog().name); } }
 }
-impl Timebase for Hal {
-    fn now(&self) -> Ticks { Ticks(self.now) }
-    fn tick_hz(&self) -> u32 { 1_000_000 }
-}
-
 fn id(n: &str) -> AnalogId { AnalogId::find(n).unwrap() }
 
 const PLAIN: FrontEnd = FrontEnd { series_ohm: 1000.0, shunt_ohm: Some(1980.0), pull_up_ohm: None };
@@ -47,7 +43,7 @@ fn ntc_volts(r: f32, vs: f32) -> f32 {
 
 /// Everything healthy with sensor supply `vs`: 57.5 kPa, 50 % throttle, 80 degC coolant, 20 degC air, 13 V.
 fn hal(vs: f32) -> Hal {
-    let mut h = Hal { adc: [0; 32], faults: vec![], now: 0 };
+    let mut h = Hal { adc: [0; 32], faults: vec![] };
     let mut set = |n: &str, c: u16| h.adc[id(n).0 as usize] = c;
     set("SENS5V_SNS", counts(vs, cfg().sensor_supply.fe));
     set("VBATT_SNS", counts(13.0, cfg().battery.fe));
@@ -58,7 +54,7 @@ fn hal(vs: f32) -> Hal {
     h
 }
 
-fn run(s: &mut Sensors, h: &mut Hal, ms: u32) -> Readings { for _ in 0..ms { s.on_tick(h, None); } s.readings() }
+fn run(s: &mut Sensors, h: &mut Hal, ms: u32) -> Readings { for _ in 0..ms { s.on_tick(h, &Turn::default(), None); } s.readings() }
 
 #[test]
 fn values_do_not_depend_on_the_sensor_supply() {
@@ -120,40 +116,26 @@ fn a_shorted_sensor_supply_is_one_fault() {
     assert_eq!((r.map_kpa, r.tps_pct, r.clt_c, r.iat_c), (None, None, 80.0, 30.0));
 }
 
+/// Pin counts of the pressure sensor at `v` connector volts, over those of a 5 V supply.
+fn share(v: f32) -> f32 { counts(v, PLAIN) as f32 / counts(5.0, cfg().sensor_supply.fe) as f32 }
+
 #[test]
-fn pressure_and_speed_are_averaged_over_the_window() {
-    use crate::decoder::{CamConfig, DecoderConfig};
-    let mut dec = Decoder::new(DecoderConfig { teeth: 36, missing: 1, first_tooth_deg: 270.0,
-        cam: Some(CamConfig { angle_deg: 600.0, tol_deg: 30.0 }), gaps_to_sync: 2, sensor_delay_ticks: 0, stall_ticks: 250_000 }).unwrap();
+fn a_turning_engine_gives_the_mean_over_the_window() {
     let (mut s, mut h) = (Sensors::new(cfg()), hal(5.0));
-    // 1000 rpm; pressure and speed swing every 120 degrees
-    let mut t = 0.0f64;
-    let mut seen = vec![];
-    for d in 0..720 * 5 {
-        t += 1e6 / 6000.0 * (1.0 + 0.3 * (d as f64 * 3.0).to_radians().sin());
-        h.now = t as u32;
-        h.adc[id("AN1").0 as usize] = counts(2.5 + (d as f32 * 3.0).to_radians().sin(), PLAIN);
-        if d % 720 == 600 { dec.on_cam_edge(Ticks(h.now)); }
-        if d % 10 == 0 && d % 360 != 260 { dec.on_crank_edge(Ticks(h.now)); s.on_tooth(&h, &dec); }
-        if d % 6 == 0 { s.on_tick(&mut h, None); }
-        if d > 720 * 3 { seen.push((s.readings().map_kpa.unwrap(), s.readings().rpm)); }
-    }
-    for (p, n) in seen {
-        assert!((p - 57.5).abs() < 2.0, "{p:.1} kPa: the swing is 19 kPa either way");
-        assert!((n - 1000.0).abs() < 40.0, "{n:.0} rpm");
-    }
-    // the wire shorts to 5 V, passing 4.5 V at one tooth at the start of a window: the old mean stands
-    let before = s.readings().map_kpa.unwrap();
-    for d in 0..180 {
-        t += 1e6 / 6000.0;
-        h.now = t as u32;
-        h.adc[id("AN1").0 as usize] = if d < 12 { counts(4.5, PLAIN) } else { 4095 };
-        if d % 10 == 0 { dec.on_crank_edge(Ticks(h.now)); s.on_tooth(&h, &dec); }
-    }
-    let after = s.readings().map_kpa.unwrap();
-    assert!((after - before).abs() < 9.0, "{before:.1} then {after:.1} kPa");
-    run(&mut s, &mut h, 300);
-    assert_eq!(s.readings().rpm, 0.0);
+    let mut turn = Turn { teeth: 0, rpm: 900.0, map: Some(Share { mean: share(3.0), low: share(1.0), high: share(4.5) }) };
+    let mut run = |s: &mut Sensors, turn: &mut Turn, ms: u32, teeth: u32| {
+        for _ in 0..ms { turn.teeth = turn.teeth.wrapping_add(teeth); s.on_tick(&mut h, turn, None); }
+        s.readings()
+    };
+    let r = run(&mut s, &mut turn, 100, 1);
+    assert!((r.map_kpa.unwrap() - 67.0).abs() < 0.2 && r.rpm == 900.0, "{r:?}: 3 V, though the input reads 2.5 V now");
+    // the wire shorts to 5 V during a window: the old mean stands
+    turn.map = Some(Share { mean: share(4.8), low: share(3.0), high: share(5.0) });
+    assert_eq!(run(&mut s, &mut turn, 40, 1).map_kpa, r.map_kpa);
+    // no teeth for a while: still believed, then not turning and read directly
+    assert_eq!(run(&mut s, &mut turn, 240, 0).rpm, 900.0);
+    let r = run(&mut s, &mut turn, 20, 0);
+    assert!(r.rpm == 0.0 && (r.map_kpa.unwrap() - 57.5).abs() < 0.2, "{r:?}");
 }
 
 #[test]
@@ -161,15 +143,15 @@ fn a_reading_below_range_is_believed_only_in_deep_vacuum() {
     let (mut s, mut h) = (Sensors::new(cfg()), hal(5.0));
     run(&mut s, &mut h, 200);
     h.adc[id("AN1").0 as usize] = 5;
-    for _ in 0..1000 { s.on_tick(&mut h, Some(15.0)); }
+    for _ in 0..1000 { s.on_tick(&mut h, &Turn::default(), Some(15.0)); }
     let r = s.readings().map_kpa.unwrap();
     assert!((r - 13.8).abs() < 0.1 && h.faults.is_empty(), "{r}: the bottom of the range (0.2 V), and no fault");
-    for _ in 0..60 { s.on_tick(&mut h, Some(40.0)); }
+    for _ in 0..60 { s.on_tick(&mut h, &Turn::default(), Some(40.0)); }
     assert_eq!((s.readings().map_kpa, h.faults.as_slice()), (None, ["AN1"].as_slice()), "the throttle says 40 kPa");
     // above the range is always a fault
     let (mut s, mut h) = (Sensors::new(cfg()), hal(5.0));
     h.adc[id("AN1").0 as usize] = 4095;
-    for _ in 0..60 { s.on_tick(&mut h, Some(15.0)); }
+    for _ in 0..60 { s.on_tick(&mut h, &Turn::default(), Some(15.0)); }
     assert_eq!(h.faults, ["AN1"]);
 }
 

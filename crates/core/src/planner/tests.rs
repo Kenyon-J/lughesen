@@ -21,7 +21,7 @@ impl Rig {
         let decoder = DecoderConfig { teeth: 36, missing: 1, first_tooth_deg: 0.0, cam: Some(CamConfig { angle_deg: 200.0, tol_deg: 30.0 }),
             gaps_to_sync: 2, sensor_delay_ticks: 0, stall_ticks: 100_000 };
         Rig { hal: Hal::default(), capture: Capture::new(ends.edge),
-            planner: Planner::new(PlannerConfig { decoder, scheduler: scfg() }, &cylinders(), ends.angle).unwrap(),
+            planner: Planner::new(PlannerConfig { decoder, scheduler: scfg(), turn: TurnConfig { window_deg: 120.0, map: None, sensor_supply: lughesen_hal::AnalogId(0) } }, &cylinders(), ends.angle).unwrap(),
             position: ends.control.0, us_per_deg: 1e6 / (6.0 * rpm), teeth: 0, cams: 0 }
     }
 

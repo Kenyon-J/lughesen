@@ -1,7 +1,7 @@
 //! Analog sensors: raw conversions to physical values, wiring faults and what is used instead.
 //! Design: docs/firmware/2026-12-29-tables-design.md.
-use crate::decoder::Decoder;
-use lughesen_hal::{Adc, AnalogId, Note, Telemetry, Ticks, Timebase};
+use crate::turn::{Turn, TurnConfig};
+use lughesen_hal::{Adc, AnalogId, Note, Telemetry};
 
 /// Ticks of 1 ms an input must be out of range before it is reported, and in range before it is trusted again.
 const FAULT_MS: u16 = 50;
@@ -188,9 +188,6 @@ pub struct Readings {
     pub rpm: f32,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-struct Window { deg: f32, ticks: f32, map: f32, map_deg: f32 }
-
 pub struct Sensors {
     cfg: SensorsConfig,
     map: Option<Channel>,
@@ -203,8 +200,8 @@ pub struct Sensors {
     supply_bad: u16,
     /// Sensor supply at its pin, as a share of the ADC range, for a connector voltage of one supply.
     supply: f32,
-    window: Window,
-    last_tooth: Option<(Ticks, f32)>,
+    /// Of the last `Turn` taken.
+    teeth: u32,
     map_mean: Option<f32>,
     /// The bottom of the sensor's range, while the pressure is credibly below it.
     deep_vacuum: Option<f32>,
@@ -212,18 +209,25 @@ pub struct Sensors {
     still_ms: u16,
 }
 
+impl SensorsConfig {
+    /// What Angle has to measure for these sensors.
+    pub fn turn(&self) -> TurnConfig {
+        TurnConfig { window_deg: self.map_window_deg, map: self.map.map(|m| m.ch), sensor_supply: self.sensor_supply.ch }
+    }
+}
+
 impl Sensors {
     pub fn new(cfg: SensorsConfig) -> Self {
         let c = |s: Option<SensorConfig>| s.map(Channel::new);
         Sensors { map: c(cfg.map), tps: c(cfg.tps), clt: c(cfg.clt), iat: c(cfg.iat), battery: None, battery_bad: 0, supply_bad: 0,
-            supply: 5.0 / cfg.adc_vref, window: Window::default(), last_tooth: None, map_mean: None, deep_vacuum: None, rpm: 0.0, still_ms: STILL_MS, cfg }
+            supply: 5.0 / cfg.adc_vref, teeth: 0, map_mean: None, deep_vacuum: None, rpm: 0.0, still_ms: STILL_MS, cfg }
     }
 
     /// Volts at the connector.
     fn volts<H: Adc>(&self, hal: &H, s: &SupplyConfig) -> f32 { hal.adc(s.ch) as f32 / COUNTS * self.cfg.adc_vref * s.fe.gain() }
 
-    /// Every millisecond. `expected_map_kpa`: what throttle and speed suggest, if known.
-    pub fn on_tick<H: Adc + Telemetry>(&mut self, hal: &mut H, expected_map_kpa: Option<f32>) {
+    /// Every millisecond. `turn`: the latest from Angle. `expected_map_kpa`: what throttle and speed suggest, if known.
+    pub fn on_tick<H: Adc + Telemetry>(&mut self, hal: &mut H, turn: &Turn, expected_map_kpa: Option<f32>) {
         let v = self.volts(hal, &self.cfg.sensor_supply);
         let report = |bad: &mut u16, ok: bool, ch, hal: &mut H| {
             *bad = if ok { 0 } else { bad.saturating_add(1) };
@@ -254,33 +258,21 @@ impl Sensors {
             if self.deep_vacuum.is_none() && let Some(m) = &mut self.map { m.tick(hal, share); }
             for c in [&mut self.tps, &mut self.clt, &mut self.iat].into_iter().flatten() { c.tick(hal, share); }
         }
-        self.still_ms = self.still_ms.saturating_add(1);
-        if self.still_ms >= STILL_MS {
-            (self.window, self.last_tooth, self.map_mean, self.rpm) = (Window::default(), None, None, 0.0);
-        }
+        self.follow(turn);
     }
 
-    /// Call after every crank edge the decoder accepted.
-    pub fn on_tooth<H: Adc + Timebase>(&mut self, hal: &H, dec: &Decoder) {
-        let Some(w) = dec.window() else { self.last_tooth = None; return };
-        self.still_ms = 0;
-        if self.rpm == 0.0 { self.rpm = dec.rpm(hal.tick_hz()); }
-        if let Some((at, span)) = self.last_tooth {
-            self.window.deg += span;
-            self.window.ticks += w.at.since(at) as f32;
-            if self.supply_bad == 0 && let Some(m) = &self.map
-                && let (x, true) = m.read(hal, self.supply) {
-                self.window.map += x * span;
-                self.window.map_deg += span;
-            }
-            if self.window.deg >= self.cfg.map_window_deg - 0.5 * span {
-                if self.window.ticks > 0.0 { self.rpm = self.window.deg / self.window.ticks * hal.tick_hz() as f32 / 6.0; }
-                // one bad sample spoils the window: a breaking wire leaves believable values beside it
-                if self.window.map_deg >= self.window.deg { self.map_mean = Some(self.window.map / self.window.map_deg); }
-                self.window = Window::default();
-            }
+    /// Speed and manifold pressure over the last stretch of rotation.
+    fn follow(&mut self, turn: &Turn) {
+        if turn.teeth != self.teeth { (self.teeth, self.still_ms, self.rpm) = (turn.teeth, 0, turn.rpm); }
+        self.still_ms = self.still_ms.saturating_add(1);
+        if self.still_ms >= STILL_MS {
+            (self.map_mean, self.rpm) = (None, 0.0);
+        } else if self.supply_bad == 0 && let (Some(m), Some(share)) = (&self.map, &turn.map) {
+            let of_supply = m.cfg.fe.gain() / self.cfg.sensor_supply.fe.gain();
+            let good = |x: f32| m.cfg.convert(x * of_supply).1;
+            // with a bad sample in the window the old mean stands
+            if good(share.low) && good(share.high) { self.map_mean = Some(m.cfg.convert(share.mean * of_supply).0); }
         }
-        self.last_tooth = Some((w.at, w.span_deg));
     }
 
     pub fn readings(&self) -> Readings {

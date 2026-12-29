@@ -4,7 +4,8 @@
 use crate::boardfile::Board;
 use lughesen_board::{self as lb, Level};
 use lughesen_core::{capture::Capture, control::Controller, decoder::{CamConfig, Decoder, DecoderConfig}, planner::{Planner, PlannerConfig},
-    scheduler::{Cylinder, MAX_CYLINDERS, Plan, Scheduler, SchedulerConfig}, sensors::Sensors, wires::{PlanIn, PositionOut, Wires}};
+    scheduler::{Cylinder, MAX_CYLINDERS, Plan, Scheduler, SchedulerConfig}, sensors::Sensors, turn::TurnConfig,
+    wires::{PlanIn, PositionOut, Wires}};
 use lughesen_hal::*;
 
 #[derive(Clone, Debug)]
@@ -78,6 +79,8 @@ struct Parts {
     /// Injections per cylinder already told to the tables.
     injections: [u8; MAX_CYLINDERS],
 }
+
+pub(crate) fn supply_channel() -> AnalogId { AnalogId::find("SENS5V_SNS").expect("a sensor supply monitor") }
 
 pub struct StubFirmware {
     cfg: StubConfig,
@@ -174,7 +177,6 @@ impl StubFirmware {
         self.edge(hal, |c| c.crank(at));
         let Some(p) = &self.parts else { return };
         let d = p.planner.decoder();
-        if let Some((sensors, _)) = &mut self.tables { sensors.on_tooth(hal, d); }
         let Some(w) = d.window() else { return };
         if let Some(angle_deg) = d.cycle_deg(hal.now()) {
             hal.note(Note::CrankPosition { angle_deg });
@@ -206,13 +208,14 @@ impl<H: Hal> Firmware<H> for StubFirmware {
                 max_dwell_ticks: ticks(7500.0),
                 max_duty: 0.85,
             };
+            let turn = self.cfg.tune.as_ref().map_or(TurnConfig { window_deg: 720.0, map: None, sensor_supply: supply_channel() }, |t| t.sensors.turn());
             // one firmware per run, for the length of the run
             let ends = Box::leak(Box::<Wires>::default()).split();
             let (position, mut plan) = ends.control;
             plan.write([Plan { advance_deg: self.cfg.advance_deg as f32, dwell_ticks: ticks(self.cfg.dwell_us),
                 inj_end_btdc_deg: self.cfg.inj_end_btdc_deg as f32, inj_ticks: ticks(self.cfg.inj_us), fuel_mg: self.cfg.planned_fuel_mg }; MAX_CYLINDERS]);
             self.parts = Some(Parts { capture: Capture::new(ends.edge), position, plan, injections: [0; MAX_CYLINDERS],
-                planner: Planner::new(PlannerConfig { decoder, scheduler }, &cyl, ends.angle).expect("a wheel and a schedule the core supports") });
+                planner: Planner::new(PlannerConfig { decoder, scheduler, turn }, &cyl, ends.angle).expect("a wheel and a schedule the core supports") });
         }
         for o in lb::INJ.iter().chain(&lb::IGN).chain(&lb::LS).chain(&lb::HS) {
             if let Some(id) = OutputId::find(o.name) {
@@ -248,9 +251,10 @@ impl<H: Hal> Firmware<H> for StubFirmware {
         if let Some(p) = &mut self.parts {
             if let Some((sensors, ctl)) = &mut self.tables {
                 let expected = ctl.expected_map(&sensors.readings());
-                sensors.on_tick(hal, expected);
+                let position = p.position.read();
+                sensors.on_tick(hal, &position.turn, expected);
                 // before the new demand: the injections were made with the last one
-                let given = p.position.read().injections;
+                let given = position.injections;
                 for i in (0..self.cfg.cylinders).filter(|&i| given[i] != p.injections[i]) { ctl.injected(i); }
                 p.injections = given;
                 ctl.on_tick(&sensors.readings());

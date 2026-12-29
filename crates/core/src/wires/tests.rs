@@ -13,7 +13,8 @@ fn everything_survives_the_crossing() {
     for e in [Event::Crank(Ticks(u32::MAX)), Event::Cam(Ticks(7)), Event::Fired(Slot(5))] {
         assert_eq!(Event::from_words(e.to_words()), e);
     }
-    let p = Position { rpm: 812.5, phased: true, runs: 9, injections: [1, 2, 3, 4, 5, 6, 7, 255] };
+    let p = Position { rpm: 812.5, phased: true, runs: 9, injections: [1, 2, 3, 4, 5, 6, 7, 255],
+        turn: Turn { teeth: 3, rpm: 800.0, map: None } };
     assert_eq!(Position::from_words(p.to_words()), p);
     let e: EnginePlan = core::array::from_fn(|i| Plan { advance_deg: i as f32 - 3.25, dwell_ticks: 3000 + i as u32, inj_end_btdc_deg: 400.0,
         inj_ticks: 7 * i as u32, fuel_mg: (i % 2 == 0).then_some(i as f32) });
@@ -42,7 +43,7 @@ impl Rig {
         let scheduler = SchedulerConfig { slots: 6, ign_delay_ticks: 0, min_dwell_ticks: 500, max_dwell_ticks: 8000, max_duty: 0.85 };
         let cylinder = Cylinder { ign: ign(), inj: OutputId::find("INJ1_CMD").unwrap(), tdc_deg: 90.0 };
         Rig { hal: Hal::default(), capture: Capture::new(ends.edge),
-            planner: Planner::new(PlannerConfig { decoder, scheduler }, &[cylinder], ends.angle).unwrap(),
+            planner: Planner::new(PlannerConfig { decoder, scheduler, turn: crate::turn::TurnConfig { window_deg: 120.0, map: None, sensor_supply: lughesen_hal::AnalogId(0) } }, &[cylinder], ends.angle).unwrap(),
             pipeline: Pipeline::new(PipelineConfig { table_btdc: 20.0, dwell_ticks: 3000, kick_every: 5 }, ends.control),
             us_per_deg: 1e6 / (6.0 * rpm), teeth: 0, cams: 0 }
     }

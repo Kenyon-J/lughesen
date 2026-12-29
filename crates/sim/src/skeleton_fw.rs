@@ -3,7 +3,7 @@
 use crate::model::PlantInfo;
 use lughesen_board::{self as lb, Level};
 use lughesen_core::{capture::Capture, decoder::{CamConfig, DecoderConfig}, pipeline::{Pipeline, PipelineConfig},
-    planner::{Planner, PlannerConfig}, scheduler::{Cylinder, SchedulerConfig}, wires::Wires};
+    planner::{Planner, PlannerConfig}, scheduler::{Cylinder, SchedulerConfig}, turn::TurnConfig, wires::Wires};
 use lughesen_hal::*;
 
 struct Parts { capture: Capture<'static>, planner: Planner<'static>, pipeline: Pipeline<'static> }
@@ -56,6 +56,7 @@ impl SkeletonFirmware {
                 max_dwell_ticks: ticks(7500.0),
                 max_duty: 0.85,
             },
+            turn: TurnConfig { window_deg: 720.0, map: None, sensor_supply: crate::stub_fw::supply_channel() },
         };
         let cylinder = Cylinder { ign: find(&lb::IGN[0]), inj: find(&lb::INJ[0]), tdc_deg: self.plant.tdc_deg[0] as f32 };
         // one firmware per run, for the length of the run

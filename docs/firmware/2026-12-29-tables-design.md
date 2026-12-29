@@ -9,7 +9,9 @@ pulse and the results in §6, and answers the first two points of §8.
 ## 1. Sensors
 
 * Sensors are read as a share of the sensor supply, measured by the same ADC, so supply and reference tolerance cancel.
-* Manifold pressure and speed are averaged over one firing interval of crank rotation.
+* Manifold pressure and speed are averaged over one firing interval of crank rotation. Angle does this and nothing more
+  (`turn.rs`): raw readings, each divided by the supply reading taken with it, and the window's extremes. Control converts
+  them and judges faults, so no sensor is written from two priorities.
 * **Faults:** out of range for 50 ms is reported once (`Note::SensorFault`); 500 ms in range clears it. Meanwhile the
   value from 4 ms before the first bad reading stands: a breaking wire passes through believable voltages on its way out.
   An averaging window with one bad sample is thrown away for the same reason.
