@@ -14,6 +14,8 @@ pub enum EngineState {
 pub struct Facts {
     pub state: EngineState,
     pub readings: Readings,
+    /// Where the speed is going, rpm per second. 0 until the engine runs: a start is not a rising speed.
+    pub rpm_per_s: f32,
     /// Manifold pressure the next fuel will meet, from the sensor or what stands in for it.
     pub map_kpa: f32,
     pub charge_c: f32,

@@ -232,3 +232,14 @@ fn the_stand_in_for_the_manifold_sensor_fills_like_a_manifold() {
     assert!(first < 65.0 && later > first + 10.0 && later < 97.0, "{first} then {later}");
     close(hold(&mut c, open, 1000).map_kpa, 98.0);
 }
+
+#[test]
+fn the_trend_of_the_speed_is_known_but_a_start_is_no_trend() {
+    let mut c = Controller::new(cal()).unwrap();
+    hold(&mut c, Readings { rpm: 200.0, ..warm() }, 1000);
+    hold(&mut c, Readings { rpm: 0.0, ..warm() }, 10);
+    hold(&mut c, Readings { rpm: 800.0, ..warm() }, 1);
+    assert_eq!(c.facts.rpm_per_s, 0.0);
+    for ms in 0..500 { hold(&mut c, Readings { rpm: 2800.0 - 2.0 * ms as f32, ..warm() }, 1); }
+    close(c.facts.rpm_per_s, -2000.0);
+}

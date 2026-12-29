@@ -32,14 +32,10 @@ const MOST_WET: f32 = 2.0;
 /// A speed that will have moved further than this by the time the air arrives teaches nothing: a flare or a stumble does
 /// not mean the expected torque is wrong.
 const STEADY_RPM: f32 = 50.0;
-/// The trend of the speed is taken over this long: a few firings, which each make the speed jump.
-const TREND_S: f32 = 0.05;
 
 pub struct Idle {
     s: Settings,
     trim_pct: f32,
-    /// The speed a while ago; none when the engine was not running.
-    past_rpm: Option<f32>,
 }
 
 impl Feature for Idle {
@@ -48,14 +44,15 @@ impl Feature for Idle {
     fn new(s: Settings) -> Result<Self, &'static str> {
         let usable = s.target_rpm.valid(300.0, 3000.0) && s.torque_pct.valid(0.0, 60.0) && s.start_s > 0.0
             && [s.start_pct, s.reserve_pct, s.p, s.i, s.most_trim_pct, s.learn_within_rpm, s.lead_s].iter().all(|v| v.is_finite() && *v >= 0.0);
-        if usable { Ok(Idle { s, trim_pct: 0.0, past_rpm: None }) } else { Err("idle") }
+        if usable { Ok(Idle { s, trim_pct: 0.0 }) } else { Err("idle") }
     }
 
     fn ask(&mut self, facts: &Facts, last: &Decision) -> Request {
         let clt = facts.readings.clt_c;
         let rpm = facts.readings.rpm;
-        let ahead = self.ahead(rpm, facts.state == EngineState::Running);
         let s = &self.s;
+        // the speed to expect by the time air let in now is in the cylinders
+        let ahead = (rpm + facts.rpm_per_s * s.lead_s).max(0.0);
         let target = s.target_rpm.at(clt);
         let starting = (1.0 - facts.running_s / s.start_s).max(0.0);
         // Idle's air by the second, not by the stroke, so that the throttle stays put while the speed wanders. The same
@@ -72,15 +69,6 @@ impl Feature for Idle {
         }
         let torque = (expected + s.p * (target - ahead)).max(0.0);
         Request { at_least_pct: torque, reserve_pct: s.reserve_pct.max(least - torque), ..Request::NOTHING }
-    }
-}
-
-impl Idle {
-    /// The speed to expect by the time air let in now is in the cylinders.
-    fn ahead(&mut self, rpm: f32, running: bool) -> f32 {
-        let past = self.past_rpm.unwrap_or(rpm);
-        self.past_rpm = running.then_some(past + (rpm - past) * 1e-3 / TREND_S);
-        (rpm + (rpm - past) * self.s.lead_s / TREND_S).max(0.0)
     }
 }
 

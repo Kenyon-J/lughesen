@@ -48,9 +48,9 @@ fn learns_from_a_steady_speed_well_above_the_target() {
 #[test]
 fn learns_nothing_from_a_flare_a_start_or_the_driver() {
     let mut i = idle();
-    for ms in 0..500 { i.ask(&at(1300.0 - ms as f32), &Decision::default()); }
+    for ms in 0..500 { i.ask(&Facts { rpm_per_s: -1000.0, ..at(1300.0 - ms as f32) }, &Decision::default()); }
     assert!(i.trim_pct.abs() < 0.05, "falling through the target: {}", i.trim_pct);
-    (i.past_rpm, i.trim_pct) = (None, 0.0);
+    i.trim_pct = 0.0;
     hold(&mut i, at(2000.0), 5000);
     hold(&mut i, Facts { running_s: 1.0, ..at(700.0) }, 5000);
     hold(&mut i, Facts { foot_off: false, ..at(700.0) }, 5000);
@@ -99,21 +99,8 @@ fn the_fuel_on_the_port_walls_gets_its_air() {
 /// The manifold takes its time to fill: the air has to be on its way before the speed is there.
 #[test]
 fn acts_on_the_speed_the_engine_is_heading_for() {
-    let heading = |per_ms: f32| {
-        let mut i = idle();
-        (0..1000).fold(Request::NOTHING, |_, ms| i.ask(&at(900.0 + per_ms * (999 - ms) as f32), &Decision::default())).at_least_pct
-    };
+    let heading = |rpm_per_s: f32| hold(&mut idle(), Facts { rpm_per_s, ..at(900.0) }, 1).at_least_pct;
     // falling by 500 rpm per second it will be at 800 when the air arrives
-    // (give or take the little that is learned on the way)
-    assert!((heading(0.5) - 20.0).abs() < 0.2, "{}", heading(0.5));
-    assert!(heading(-0.5) < heading(0.0) && heading(0.0) < heading(0.5));
-}
-
-#[test]
-fn a_start_is_not_taken_for_a_rising_speed() {
-    let mut i = idle();
-    hold(&mut i, Facts { state: EngineState::Cranking, running_s: 0.0, ..at(200.0) }, 1000);
-    hold(&mut i, Facts { state: EngineState::Stopped, running_s: 0.0, ..at(0.0) }, 10);
-    let first = hold(&mut i, at(800.0), 1);
-    close(first.at_least_pct, 20.0);
+    close(heading(-500.0), 20.0);
+    assert!(heading(500.0) < heading(0.0) && heading(0.0) < heading(-500.0));
 }

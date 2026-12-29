@@ -12,6 +12,8 @@ const FULL_KPA: f32 = 101.3;
 /// Lambda at which a charge still burns well. Below 1 also so that air for the fuel on the walls is always less than the air
 /// that wetted them: it must die away, not feed itself.
 const RICHEST: f32 = 0.75;
+/// The trend of the speed is taken over this long: a few firings, which each make the speed jump.
+const TREND_S: f32 = 0.05;
 /// Pedal below this, %: the driver's foot is off it.
 const FOOT_OFF_PCT: f32 = 2.0;
 
@@ -142,6 +144,8 @@ pub struct Controller {
     /// Manifold pressure by the filling model alone: follows the estimate with the manifold's lag.
     model_kpa: Option<f32>,
     film: Film,
+    /// The speed a while ago; none when the engine was not running.
+    past_rpm: Option<f32>,
     battery_v: f32,
     /// One engine cycle, s.
     cycle_s: f32,
@@ -150,7 +154,7 @@ pub struct Controller {
 impl Controller {
     pub fn new(cal: Calibration) -> Result<Self, &'static str> {
         if let Some(p) = cal.problem() { return Err(p); }
-        Ok(Controller { film: Film::new(cal.film), battery_v: 0.0, cycle_s: 1.0, cal, facts: Facts::default(), now: Demand::default(), still_ms: 0, baro_kpa: 101.3, model_kpa: None })
+        Ok(Controller { film: Film::new(cal.film), battery_v: 0.0, cycle_s: 1.0, cal, facts: Facts::default(), now: Demand::default(), still_ms: 0, baro_kpa: 101.3, model_kpa: None, past_rpm: None })
     }
 
     fn estimate(&self, rpm: f32, tps_pct: f32) -> f32 { self.cal.map_estimate.at(rpm, tps_pct) * self.baro_kpa / 101.3 }
@@ -167,7 +171,7 @@ impl Controller {
         if r.rpm <= 0.0 {
             self.still_ms = self.still_ms.saturating_add(1);
             if self.still_ms >= BARO_SETTLE_MS && let Some(p) = r.map_kpa.filter(|p| (50.0..=110.0).contains(p)) { self.baro_kpa = p; }
-            (self.facts, self.model_kpa) = (Facts { readings: *r, foot_off: foot_off(r), ..Facts::default() }, None);
+            (self.facts, self.model_kpa, self.past_rpm) = (Facts { readings: *r, foot_off: foot_off(r), ..Facts::default() }, None, None);
             return self.facts;
         }
         self.still_ms = 0;
@@ -178,6 +182,10 @@ impl Controller {
         };
         let running_s = if state == EngineState::Running { self.facts.running_s + 1e-3 } else { 0.0 };
 
+        let past = self.past_rpm.unwrap_or(r.rpm);
+        self.past_rpm = (state == EngineState::Running).then_some(past + (r.rpm - past) * 1e-3 / TREND_S);
+        let rpm_per_s = (r.rpm - past) / TREND_S;
+
         let estimate = self.estimate(r.rpm, r.tps_pct.unwrap_or(c.fallback_tps_pct));
         // without a sensor the pressure is where the filling model has got to, on its way to the estimate
         let filling = self.model_kpa.unwrap_or(estimate);
@@ -187,7 +195,7 @@ impl Controller {
         let flow_g_s = self.facts.air_mg * 1e-3 * c.cylinders as f32 * r.rpm / 120.0;
         let charge_c = r.iat_c + c.coolant_share.at(flow_g_s) * (r.clt_c - r.iat_c);
         let air_mg = c.ve.at(r.rpm, map) * map * c.displacement_cc / (R_AIR * (charge_c + 273.15)) * 1e3;
-        self.facts = Facts { state, readings: *r, map_kpa: map, charge_c, air_mg, foot_off: foot_off(r), running_s, wet_pct: 0.0 };
+        self.facts = Facts { state, readings: *r, rpm_per_s, map_kpa: map, charge_c, air_mg, foot_off: foot_off(r), running_s, wet_pct: 0.0 };
         self.facts.wet_pct = self.wet_pct();
         self.facts
     }
