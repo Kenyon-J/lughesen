@@ -21,6 +21,7 @@ pub mod sensor;
 pub mod stub_fw;
 pub mod stub_wb;
 pub mod time;
+pub mod tune;
 pub mod wheel;
 pub mod wideband;
 pub mod world;

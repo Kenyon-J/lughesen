@@ -403,6 +403,9 @@ pub struct StubOverrides {
     /// Constant crank sensor delay to take off every edge.
     pub crank_delay_us: Option<f64>,
     pub planned_fuel_mg: Option<f32>,
+    /// Run the firmware core's sensors and fuel, spark and dwell tables on a base tune (`tune`) instead of the fixed
+    /// `advance_deg`, `inj_us` and `dwell_us`.
+    pub tables: Option<bool>,
     /// The stub's wideband driver (`stub_wb`), e.g. `wideband = { mode = "bosch", dew_s = 45.0 }`.
     pub wideband: Option<crate::stub_wb::WbDriver>,
 }

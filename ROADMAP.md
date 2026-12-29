@@ -44,9 +44,11 @@ Status keys: `planned`, `in progress`, `done`. Each item names the hardware func
 | VR: tolerate losing the second tooth after the gap. While cranking, a large pulse after the gap (over about 2.1x the others on the bench) makes the conditioner drop the next tooth, and the decoder may then not sync (it never reports a wrong angle). Measure a real sensor first | the decoder above, a sensor measurement | planned |
 | Sequential injection and ignition scheduling (`crates/core`, design in `docs/firmware`): times predicted from the previous revolution, dwell by time, constant command-to-coil delay removed, all outputs served from six compare slots, no output left on when sync is lost | Model A timers, driver outputs | done on the bench |
 | Wasted spark and batch injection while only the crank position is known | the scheduler above | planned |
-| Dwell by battery voltage (the bench's coil overheats at its strongest corner with a fixed dwell) | supply measurement, tables | planned |
-| Fuel and ignition tables (speed-density, alpha-N, blended) | sensors | planned |
-| Sensor acquisition: analog inputs (sample time per channel per the hardware report), temperature curves, sensor-supply ratiometric correction, MAP sampled at a fixed crank angle (essential on ITBs: runner pressure swings ~36 kPa per cycle at part load), range checks reported as `Note::SensorFault` | ADC | planned |
+| Dwell by battery voltage | supply measurement, tables | done on the bench |
+| Fuel, ignition and λ target tables, speed-density, with cranking, after-start and warm-up enrichment, and pressure predicted to valve closing (`crates/core`, design in `docs/firmware`) | sensors | done on the bench (cold enrichment untested, see the bench items) |
+| Alpha-N and blended load; extra injections during a fast throttle opening; overrun fuel cut; prime pulse; per-cylinder trims | the tables above | planned |
+| Sensor acquisition: ratiometric to the measured sensor supply, thermistor tables, manifold pressure averaged over a firing interval, range checks with fallbacks, reported as `Note::SensorFault` (`crates/core`) | ADC | done on the bench |
+| ADC sample time per channel per the hardware report; manifold pressure at a fixed crank angle for individual throttles (runner pressure swings ~36 kPa per cycle at part load) | sensor acquisition | planned |
 | Safety gating: watchdog servicing, output enable, limp modes, fail-safe defaults | watchdog, output-enable chain | planned |
 | TunerStudio protocol + generated `.ini` | USB / serial | planned |
 | Calibration storage and burn (see decisions) | internal flash, backup RAM | planned |
@@ -95,6 +97,8 @@ Status keys: `planned`, `in progress`, `done`. Each item names the hardware func
 | Item | Depends on | Status |
 |---|---|---|
 | Accept other pinouts: board description chosen per board instead of the one generated for Lughesen, so anyone can check a design against the firmware before building it | firmware core | planned |
+| Fuel film on the port walls, by temperature: needed before cold starts, warm-up and throttle transients can be judged | engine model | planned |
+| VE falling faster in vacuum: the engines idle at about 20 kPa, real ones at 30–40 | engine model | planned |
 
 ## Tier 5 — accessory support (CAN modules)
 
@@ -125,3 +129,4 @@ Status keys: `planned`, `in progress`, `done`. Each item names the hardware func
 - 2026-10-10: added optional Tier 0 (rusEFI interim port on first prototypes - avoids buying an import board).
 - 2026-10-10: created from the design discussions (DBW calibration, request-led transients, cruise, staged injection,
   accessories, cold-crank, diagnostics).
+- 2026-12-29: sensors and fuel, spark and dwell tables; the bench engines start, idle and pull on them. Injection is timed by its end.

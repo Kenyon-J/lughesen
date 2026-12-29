@@ -2,6 +2,8 @@
 //! with a fixed plan, watchdog kicks, readback-based fault detection. S4 replaces it with the real core.
 use crate::boardfile::Board;
 use lughesen_board::{self as lb, Level};
+use lughesen_core::control::Controller;
+use lughesen_core::sensors::Sensors;
 use lughesen_core::decoder::{CamConfig, Decoder, DecoderConfig, Event};
 use lughesen_core::scheduler::{Cylinder, Plan, Scheduler, SchedulerConfig};
 use lughesen_hal::*;
@@ -16,7 +18,7 @@ pub struct StubConfig {
     pub inj_us: f64,
     /// Command-to-coil delay taken off the ignition edges.
     pub ign_delay_us: f64,
-    pub inj_start_btdc_deg: f64,
+    pub inj_end_btdc_deg: f64,
     pub kick_every_ms: u32,
     pub readback_every_ms: u32,
     pub settle_us: f64,
@@ -38,6 +40,8 @@ pub struct StubConfig {
     pub knock: Option<KnockStub>,
     /// Drive the board's wideband controller (L9780) and its LSU.
     pub wideband: Option<crate::stub_wb::WbDriver>,
+    /// Sensors and tables set the plan instead of the fixed values above.
+    pub tune: Option<std::sync::Arc<crate::tune::Tune>>,
 }
 
 /// Knock windows: `start_atdc..end_atdc` after each cylinder's TDC on the channel whose cylinders include it.
@@ -53,16 +57,16 @@ pub struct KnockStub {
 impl Default for StubConfig {
     fn default() -> Self {
         StubConfig { cylinders: 8, teeth: 36, missing: 1, advance_deg: 10.0, dwell_us: 3000.0, inj_us: 3000.0, ign_delay_us: 0.0,
-            inj_start_btdc_deg: 360.0, kick_every_ms: 20, readback_every_ms: 10, settle_us: 100.0,
+            inj_end_btdc_deg: 400.0, kick_every_ms: 20, readback_every_ms: 10, settle_us: 100.0,
             tdc_deg: (0..8).map(|i| i as f64 * 90.0).collect(), rev0_tooth_deg: 0.0, cam_deg: 650.0, crank_falling: false, crank_delay_us: 0.0, planned_fuel_mg: None,
-            firing_order: (1..=8).collect(), knock: None, wideband: None }
+            firing_order: (1..=8).collect(), knock: None, wideband: None, tune: None }
     }
 }
 
 impl StubConfig {
     pub fn for_plant(p: &crate::model::PlantInfo) -> Self {
         StubConfig { cylinders: p.cylinders, teeth: p.teeth, missing: p.missing, tdc_deg: p.tdc_deg.clone(),
-            rev0_tooth_deg: p.rev0_tooth_deg, cam_deg: p.cam_deg, firing_order: p.firing_order.clone(), ..Default::default() }
+            rev0_tooth_deg: p.rev0_tooth_deg, cam_deg: p.cam_deg, firing_order: p.firing_order.clone(), tune: p.tune.clone(), ..Default::default() }
     }
 }
 
@@ -77,6 +81,7 @@ pub struct StubFirmware {
     /// Set at `init`; none for a wheel the decoder does not know (the plant is driven by the ideal ECU).
     dec: Option<Decoder>,
     sch: Option<Scheduler>,
+    tables: Option<(Sensors, Controller)>,
     ms: u32,
     mismatch: Vec<u8>,
     detected: Vec<bool>,
@@ -99,6 +104,7 @@ impl StubFirmware {
             rb: board.readback_order.iter().map(|&i| OutputId(board.outputs[i].id as u8)).collect(),
             dec: None,
             sch: None,
+            tables: cfg.tune.as_ref().map(|t| (Sensors::new(t.sensors), Controller::new(t.cal).expect("a calibration the core accepts"))),
             ms: 0,
             mismatch: vec![0; 32],
             detected: vec![false; 32],
@@ -147,6 +153,9 @@ impl StubFirmware {
     /// The scheduler, once `init` has run.
     pub fn scheduler(&self) -> Option<&Scheduler> { self.sch.as_ref() }
 
+    /// The sensors and the table controller, when the run uses them.
+    pub fn tables(&self) -> Option<&(Sensors, Controller)> { self.tables.as_ref() }
+
     /// Position lost: the scheduler starts nothing new and ends what is on.
     fn on_decoder_event<H: Hal>(&mut self, hal: &mut H, e: Event) {
         if !matches!(e, Event::Lost(_)) {
@@ -161,6 +170,7 @@ impl StubFirmware {
         let Some(e) = self.dec.as_mut().map(|d| d.on_crank_edge(at)) else { return };
         self.on_decoder_event(hal, e);
         let (Some(d), Some(s)) = (&self.dec, &mut self.sch) else { return };
+        if let Some((sensors, _)) = &mut self.tables { sensors.on_tooth(hal, d); }
         s.on_tooth(hal, d);
         let Some(w) = d.window() else { return };
         if let Some(angle_deg) = d.cycle_deg(hal.now()) {
@@ -195,7 +205,7 @@ impl<H: Hal> Firmware<H> for StubFirmware {
             }, &cyl).expect("a schedule the core supports");
             for i in 0..cyl.len() {
                 sch.set_plan(i, Plan { advance_deg: self.cfg.advance_deg as f32, dwell_ticks: ticks(self.cfg.dwell_us),
-                    inj_start_btdc_deg: self.cfg.inj_start_btdc_deg as f32, inj_ticks: ticks(self.cfg.inj_us), fuel_mg: self.cfg.planned_fuel_mg });
+                    inj_end_btdc_deg: self.cfg.inj_end_btdc_deg as f32, inj_ticks: ticks(self.cfg.inj_us), fuel_mg: self.cfg.planned_fuel_mg });
             }
             self.sch = Some(sch);
         }
@@ -236,6 +246,13 @@ impl<H: Hal> Firmware<H> for StubFirmware {
         }
         if let Some(e) = self.dec.as_mut().map(|d| d.on_tick(hal.now())) {
             self.on_decoder_event(hal, e);
+        }
+        if let (Some((sensors, ctl)), Some(s)) = (&mut self.tables, &mut self.sch) {
+            let expected = ctl.expected_map(&sensors.readings());
+            sensors.on_tick(hal, expected);
+            ctl.on_tick(&sensors.readings());
+            let p = ctl.plan(hal.tick_hz());
+            for i in 0..self.cfg.cylinders { s.set_plan(i, p); }
         }
         // running: synced (the decoder drops sync when the teeth stop) and above cranking speed
         let rpm = self.rpm(hal.tick_hz());

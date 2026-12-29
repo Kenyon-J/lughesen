@@ -36,7 +36,7 @@ fn scfg() -> SchedulerConfig {
     SchedulerConfig { slots: 6, ign_delay_ticks: 0, min_dwell_ticks: 500, max_dwell_ticks: 8000, max_duty: 0.85 }
 }
 
-fn plan() -> Plan { Plan { advance_deg: 13.0, dwell_ticks: 3000, inj_start_btdc_deg: 360.0, inj_ticks: 4000, fuel_mg: None } }
+fn plan() -> Plan { Plan { advance_deg: 13.0, dwell_ticks: 3000, inj_end_btdc_deg: 400.0, inj_ticks: 4000, fuel_mg: None } }
 
 struct Rig { hal: Hal, dec: Decoder, sch: Scheduler, angle: f64, track: Vec<(u32, f64)>, t: f64, frozen: bool }
 
@@ -220,11 +220,57 @@ fn a_zero_plan_does_nothing_and_bad_settings_are_refused() {
     let mut r = Rig::new(scfg(), Plan::default());
     r.turn(720.0 * 4.0, |_| 3000.0 * RPM);
     assert!(r.dec.phased() && r.hal.log.is_empty());
-    r.sch.set_plan(0, Plan { advance_deg: f32::NAN, inj_start_btdc_deg: f32::INFINITY, ..plan() });
+    r.sch.set_plan(0, Plan { advance_deg: f32::NAN, inj_end_btdc_deg: f32::INFINITY, ..plan() });
     r.turn(720.0 * 2.0, |_| 3000.0 * RPM);
     assert!(r.hal.log.is_empty());
     assert!(Scheduler::new(scfg(), &[]).is_none());
     assert!(Scheduler::new(SchedulerConfig { slots: 0, ..scfg() }, &cylinders()).is_none());
     assert!(Scheduler::new(SchedulerConfig { max_duty: 1.0, ..scfg() }, &cylinders()).is_none());
     assert!(Scheduler::new(SchedulerConfig { min_dwell_ticks: 9000, ..scfg() }, &cylinders()).is_none());
+}
+
+/// Injection timed by its end: the start moves by hundreds of degrees when the pulse length changes with the throttle.
+#[test]
+fn a_moving_injection_start_neither_skips_nor_repeats_a_cylinder() {
+    let long = Plan { inj_ticks: 13_900, ..plan() };
+    let short = Plan { inj_ticks: 2_000, ..plan() };
+    let mut skipped = 0;
+    let mut doubled = 0;
+    for teeth in [40, 71, 97] {
+        let mut r = Rig::new(scfg(), short);
+        r.turn(720.0 * 3.0, |_| 3000.0 * RPM);
+        for k in 0..12 {
+            for i in 0..N { r.sch.set_plan(i, if k % 2 == 0 { long } else { short }); }
+            r.turn(10.0 * teeth as f64, |_| 3000.0 * RPM);
+        }
+        for c in cylinders() {
+            // one injection per combustion cycle, judged where the pulse ends
+            let ends: Vec<f64> = r.pulses(c.inj).iter().map(|p| r.angle_at(p.1)).collect();
+            for w in ends.windows(2) {
+                if w[1] - w[0] > 1100.0 { skipped += 1; }
+                if w[1] - w[0] < 360.0 { doubled += 1; }
+            }
+            let turned = (r.angle_at(r.hal.now) - ends[0]) / 720.0;
+            assert!((ends.len() as f64 - turned).abs() <= 1.6, "{} injections in {turned:.1} cycles", ends.len());
+        }
+        assert_eq!(r.sch.skipped().injections, 0);
+    }
+    assert_eq!((skipped, doubled), (0, 0), "(skipped, doubled)");
+}
+
+#[test]
+fn injections_end_where_planned() {
+    for (rpm, ticks) in [(800.0, 3000), (3000.0, 12_000), (6000.0, 9000)] {
+        let p = Plan { inj_ticks: ticks, ..plan() };
+        let mut r = Rig::new(scfg(), p);
+        r.turn(720.0 * 8.0, |_| rpm * RPM);
+        for c in cylinders() {
+            // the first may have been late
+            for &(_, off) in &r.pulses(c.inj)[1..] {
+                let e = (r.angle_at(off) - (c.tdc_deg - 400.0) as f64 + 360.0).rem_euclid(720.0) - 360.0;
+                // the 1 us clock here rounds a tooth at 6000 rpm by 0.4 %, 1.3 degrees a revolution
+                assert!(e.abs() < 3.0, "{rpm} rpm: ends {e:.1} degrees off");
+            }
+        }
+    }
 }

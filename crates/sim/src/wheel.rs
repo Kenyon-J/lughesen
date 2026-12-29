@@ -88,7 +88,7 @@ impl WheelConfig {
     /// The S1 stub frame: first tooth after the gap at 0, eight evenly spaced cylinders.
     pub fn plant_info(&self) -> crate::model::PlantInfo {
         crate::model::PlantInfo { cylinders: 8, tdc_deg: (0..8).map(|i| i as f64 * 90.0).collect(), firing_order: (1..=8).collect(), teeth: self.teeth,
-            missing: self.missing, rev0_tooth_deg: 0.0, cam_deg: self.cam_angle_deg, max_rpm: 9000.0 }
+            missing: self.missing, rev0_tooth_deg: 0.0, cam_deg: self.cam_angle_deg, max_rpm: 9000.0, tune: None }
     }
 }
 

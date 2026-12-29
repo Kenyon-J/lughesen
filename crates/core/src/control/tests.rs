@@ -1,0 +1,165 @@
+use super::*;
+
+fn curve(x: [f32; 8], y: [f32; 8]) -> Curve<8> { Curve { x, y } }
+
+fn flat<const X: usize, const Y: usize>(x0: f32, dx: f32, y0: f32, dy: f32, z: f32) -> Table<X, Y> {
+    Table { x: core::array::from_fn(|i| x0 + i as f32 * dx), y: core::array::from_fn(|i| y0 + i as f32 * dy), z: [[z; X]; Y] }
+}
+
+const CLT: [f32; 8] = [-40.0, -20.0, 0.0, 20.0, 40.0, 60.0, 70.0, 90.0];
+const VOLTS: [f32; 8] = [6.0, 8.0, 10.0, 12.0, 13.0, 14.0, 15.0, 16.0];
+
+fn cal() -> Calibration {
+    let mut advance = flat(500.0, 500.0, 20.0, 6.0, 20.0);
+    advance.z[0] = [30.0; 16];
+    let mut map_estimate = flat(500.0, 600.0, 0.0, 9.0, 40.0);
+    map_estimate.z[11] = [98.0; 12];
+    Calibration {
+        displacement_cc: 500.0, cylinders: 4, stoich_afr: 14.7, load: LoadSource::ManifoldPressure, fallback_tps_pct: 1.0,
+        ve: flat(500.0, 500.0, 20.0, 6.0, 0.8), lambda: flat(500.0, 900.0, 20.0, 12.0, 1.0), advance, map_estimate,
+        coolant_share: Curve { x: [0.0, 5.0, 10.0, 20.0, 50.0, 100.0], y: [0.25; 6] }, manifold_l: 2.0, ivc_btdc_deg: 120.0,
+        injector: Injector { flow_mg_ms: 4.0, ref_bar: 3.0, rail_bar: 3.0, pressure: FuelPressure::ManifoldReferenced,
+            dead_ms: curve(VOLTS, [3.2, 2.0, 1.25, 0.85, 0.7, 0.55, 0.47, 0.4]), dead_ms_per_bar: 0.03, min_ms: 0.4 },
+        inj_end_btdc_deg: 400.0, dwell_ms: curve(VOLTS, [6.0, 3.8, 2.8, 2.2, 2.0, 1.8, 1.65, 1.5]),
+        crank: curve(CLT, [4.0, 3.0, 2.0, 1.5, 1.3, 1.15, 1.1, 1.05]), after_start: curve(CLT, [0.5, 0.4, 0.3, 0.2, 0.1, 0.05, 0.05, 0.05]),
+        after_start_s: 10.0, warm_up: curve(CLT, [1.7, 1.5, 1.35, 1.2, 1.1, 1.03, 1.0, 1.0]),
+        crank_advance_deg: 8.0, run_rpm: 400.0, crank_rpm: 200.0, flood_clear_pct: 90.0,
+    }
+}
+
+fn warm() -> Readings { Readings { map_kpa: Some(50.0), tps_pct: Some(10.0), clt_c: 85.0, iat_c: 25.0, battery_v: 14.0, rpm: 2000.0 } }
+
+/// Run for `ms`; the last demand.
+fn hold(c: &mut Controller, r: Readings, ms: u32) -> Demand {
+    for _ in 0..ms { c.on_tick(&r); }
+    *c.demand()
+}
+
+fn close(a: f32, b: f32) { assert!((a / b - 1.0).abs() < 1e-3, "{a} against {b}"); }
+
+#[test]
+fn speed_density_by_hand() {
+    let mut c = Controller::new(cal()).unwrap();
+    let d = hold(&mut c, warm(), 11_000);
+    assert_eq!((d.state, d.enrichment, d.advance_deg), (State::Running, 1.0, 20.0));
+    close(d.charge_c, 40.0);
+    // 0.8 x 50 kPa x 500 cc at 313.15 K
+    let air = 0.8 * 50e3 * 500e-6 / (287.05 * 313.15) * 1e6;
+    close(d.air_mg, air);
+    close(d.fuel_mg, air / 14.7);
+    close(d.inj_ms, air / 14.7 / 4.0 + 0.55);
+    let p = c.plan(1_000_000);
+    assert_eq!((p.dwell_ticks, p.inj_end_btdc_deg), (1800, 400.0));
+    assert!(p.inj_ticks.abs_diff((d.inj_ms * 1000.0) as u32) <= 1);
+}
+
+#[test]
+fn low_battery_lengthens_dwell_and_pulse() {
+    let mut c = Controller::new(cal()).unwrap();
+    let a = hold(&mut c, warm(), 11_000);
+    let b = hold(&mut c, Readings { battery_v: 10.0, ..warm() }, 1);
+    close(b.dwell_ms, 2.8);
+    close(b.inj_ms - a.inj_ms, 0.7);
+}
+
+#[test]
+fn fixed_rail_pressure_shortens_the_pulse_in_vacuum() {
+    let mut k = cal();
+    k.injector.pressure = FuelPressure::Fixed;
+    let mut c = Controller::new(k).unwrap();
+    let d = hold(&mut c, warm(), 11_000);
+    let dp = 3.0 + (101.3 - 50.0) / 100.0;
+    close(d.inj_ms, d.fuel_mg / (4.0 * (dp / 3.0f32).sqrt()) + 0.55 + 0.03 * (dp - 3.0));
+}
+
+#[test]
+fn cranking_running_and_back() {
+    let mut c = Controller::new(cal()).unwrap();
+    let at = |rpm| Readings { rpm, clt_c: 20.0, ..warm() };
+    let d = hold(&mut c, at(220.0), 100);
+    assert_eq!((d.state, d.enrichment, d.advance_deg), (State::Cranking, 1.5, 8.0));
+    let d = hold(&mut c, at(450.0), 1);
+    assert_eq!(d.state, State::Running);
+    close(d.enrichment, 1.2 * 1.2);
+    assert!(d.advance_deg <= 8.5, "the advance grows in steps");
+    let d = hold(&mut c, at(300.0), 5000);
+    assert_eq!((d.state, d.advance_deg), (State::Running, 20.0));
+    close(d.enrichment, 1.2 * 1.1); // half the after-start time gone
+    close(hold(&mut c, at(300.0), 6000).enrichment, 1.2);
+    assert_eq!(hold(&mut c, at(150.0), 1).state, State::Cranking);
+    assert_eq!(hold(&mut c, at(0.0), 1), Demand::default());
+}
+
+#[test]
+fn flood_clear_stops_the_fuel_only_while_cranking() {
+    let mut c = Controller::new(cal()).unwrap();
+    let open = |rpm| Readings { rpm, tps_pct: Some(98.0), ..warm() };
+    let d = hold(&mut c, open(220.0), 10);
+    assert_eq!((d.inj_ms, d.fuel_mg), (0.0, 0.0));
+    assert!(d.dwell_ms > 0.0 && c.plan(1_000_000).fuel_mg.is_none());
+    assert!(hold(&mut c, open(500.0), 10).inj_ms > 0.0);
+}
+
+#[test]
+fn throttle_stands_in_for_a_lost_manifold_sensor() {
+    let mut c = Controller::new(cal()).unwrap();
+    assert_eq!(hold(&mut c, Readings { map_kpa: None, tps_pct: Some(99.0), ..warm() }, 10).map_kpa, 98.0);
+    assert_eq!(hold(&mut c, Readings { map_kpa: None, tps_pct: None, ..warm() }, 10).map_kpa, 40.0);
+    let mut c = Controller::new(Calibration { load: LoadSource::Throttle, ..cal() }).unwrap();
+    assert_eq!(hold(&mut c, Readings { tps_pct: Some(99.0), ..warm() }, 10).map_kpa, 98.0);
+}
+
+#[test]
+fn atmospheric_pressure_is_learned_only_at_rest() {
+    let mut c = Controller::new(Calibration { load: LoadSource::Throttle, ..cal() }).unwrap();
+    let rest = Readings { rpm: 0.0, map_kpa: Some(80.0), ..warm() };
+    hold(&mut c, rest, 500);
+    assert_eq!(hold(&mut c, warm(), 1).map_kpa, 40.0, "not still for long enough");
+    hold(&mut c, rest, 1500);
+    close(hold(&mut c, warm(), 5000).map_kpa, 40.0 * 80.0 / 101.3);
+}
+
+#[test]
+fn very_small_pulses_are_held_at_the_metering_minimum_and_reported() {
+    let mut c = Controller::new(cal()).unwrap();
+    let d = hold(&mut c, Readings { map_kpa: Some(3.0), ..warm() }, 11_000);
+    close(d.inj_ms, 0.55 + 0.4);
+    close(d.fuel_mg, 0.4 * 4.0);
+}
+
+#[test]
+fn bad_calibrations_are_refused() {
+    let bad = |f: fn(&mut Calibration)| { let mut k = cal(); f(&mut k); Controller::new(k).err() };
+    assert_eq!(bad(|_| {}), None);
+    assert_eq!(bad(|k| k.ve.z[3][3] = f32::NAN), Some("volumetric efficiency table"));
+    assert_eq!(bad(|k| k.lambda.z[0][0] = 0.0), Some("lambda table"));
+    assert_eq!(bad(|k| k.advance.x[4] = 0.0), Some("advance table"));
+    assert_eq!(bad(|k| k.injector.flow_mg_ms = 0.0), Some("injector"));
+    assert_eq!(bad(|k| k.crank_rpm = 500.0), Some("cranking speeds"));
+}
+
+/// Throttle snapped open against a manifold that fills with its own lag: the fuel must fit the air that is there when the
+/// cylinder closes, not the air there now. Judged without the prediction as well, to show what it is worth.
+#[test]
+fn an_opening_throttle_is_fuelled_for_the_air_to_come() {
+    let k = cal();
+    let mut c = Controller::new(k).unwrap();
+    let fill_ms = 2.0 / (0.8 * 0.5 * 4.0 * 2000.0 / 120.0) * 1e3;
+    let steady = |tps: f32| k.map_estimate.at(2000.0, tps);
+    let mut p = steady(80.0);
+    let (mut used, mut truth) = (vec![], vec![]);
+    for ms in 0..1500 {
+        let tps = 80.0 + 20.0 * ((ms as f32 - 1000.0) / 20.0).clamp(0.0, 1.0);
+        p += (steady(tps) - p) / fill_ms;
+        used.push(c.on_tick(&Readings { tps_pct: Some(tps), map_kpa: Some(p), ..warm() }).map_kpa);
+        truth.push(p);
+    }
+    // 280 degrees and the pulse at 2000 rpm
+    let lead = (280.0 / 12.0 + c.demand().inj_ms) as usize;
+    // from the moment the throttle is open: nothing can foresee the driver's foot
+    let worst = |f: &dyn Fn(usize) -> f32| (1020..1400).map(|i| (f(i) / truth[i + lead] - 1.0).abs()).fold(0.0, f32::max);
+    let (with, without) = (worst(&|i| used[i]), worst(&|i| truth[i]));
+    println!("worst error {:.1} %, unpredicted {:.1} %", with * 100.0, without * 100.0);
+    assert!(without > 0.2 && with < 0.25 * without);
+    close(*used.last().unwrap(), *truth.last().unwrap());
+}

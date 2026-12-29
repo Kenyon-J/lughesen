@@ -3,7 +3,8 @@
 Firmware for Lughesen, a standalone 8-cylinder engine ECU on the STM32H743. Rust, `no_std`, Embassy. Plan and
 status: [ROADMAP.md](ROADMAP.md).
 
-Status: early. The board description, hardware abstraction and test bench are here; the firmware core has started with the crank decoder and the scheduler.
+Status: early. The board description, hardware abstraction and test bench are here; the firmware core decodes the crank, schedules spark
+and injection, and runs the simulated engines on fuel, spark and dwell tables. It has not run on hardware.
 
 ## Layout
 
@@ -11,7 +12,7 @@ Status: early. The board description, hardware abstraction and test bench are he
 |---|---|
 | `crates/board` | Board description: pins, alternate functions, ADC channels, output polarity, timer roles. Plain data, no HAL. |
 | `crates/hal` | The hardware abstraction the firmware core is written against (`no_std`). |
-| `crates/core` | The firmware core, hardware-independent (`no_std`). So far: the crank and cam decoder, and spark and injection scheduling. |
+| `crates/core` | The firmware core, hardware-independent (`no_std`). So far: the crank and cam decoder, spark and injection scheduling, sensors, and fuel, spark and dwell tables. |
 | `crates/sim` | Virtual engine bench: runs firmware against behavioural board and engine models, checks invariants, records runs. |
 | `docs/bench` | Bench designs, sources, validation results and known weak spots. |
 
@@ -27,6 +28,11 @@ allocation and regenerate, so firmware and board cannot drift.
     cargo run --release -p lughesen-sim -- crates/sim/examples/v8_6000.toml --out sim-out
 
     cargo run --release -p lughesen-sim -- crates/sim/examples/bob_3000.toml --out sim-out
+
+    cargo run --release -p lughesen-sim -- crates/sim/examples/bob_tables.toml --out sim-out
+
+The last one starts and drives an engine on the firmware's own sensors and tables (`[stub] tables = true`); the others use
+a fixed plan.
 
 Writes `events.csv`, `cycles.csv`, `checks.json` and `summary.txt`; engine runs add `engine.csv`, `combustion.csv`
 and `pressure.csv`. Engines are TOML files in `crates/sim/engines/` with a `[sources]` entry for every value; the Ford

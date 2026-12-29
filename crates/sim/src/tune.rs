@@ -1,0 +1,170 @@
+//! A base calibration for the firmware core's fuel, spark and dwell tables, from an engine file and the typical values of
+//! the fitted parts: what a tuner would arrive at on a dyno with nominal parts. It never sees the values a run's corner
+//! picks, so sensor, injector, coil and board tolerances show up as errors, as they would on a car.
+//! The enrichment and spark numbers are estimates; see docs/firmware/2026-12-29-tables-design.md.
+use crate::{
+    boardfile::{Board, BoardFile, CornerMode},
+    config::RunConfig,
+    engine::{air::Throttle, coil::{Coil, CoilSpec}, cylinder::P_ATM, data::EngineData, injector::{Injector, InjectorSpec}, FuelSystem, Intake, AFR_ST},
+    sensor::SensorSpec,
+};
+use anyhow::{bail, Context};
+use lughesen_core::{
+    control::{Calibration, FuelPressure, Injector as InjectorCal, LoadSource},
+    sensors::{FrontEnd, SensorConfig, SensorsConfig, SupplyConfig, Transfer, NTC_POINTS},
+    table::{Curve, Table},
+};
+use lughesen_hal::AnalogId;
+use rand_chacha::{rand_core::SeedableRng, ChaCha8Rng};
+use std::{array::from_fn, path::Path};
+
+/// Everything the firmware needs to run the tables on this engine and board.
+#[derive(Clone, Debug)]
+pub struct Tune {
+    pub cal: Calibration,
+    pub sensors: SensorsConfig,
+}
+
+const VOLTS: [f32; 8] = [6.0, 8.0, 10.0, 11.0, 12.0, 13.0, 14.0, 16.0];
+const CLT: [f32; 8] = [-40.0, -20.0, 0.0, 20.0, 40.0, 60.0, 70.0, 90.0];
+
+/// Speed axis with more points at the bottom.
+fn speeds<const N: usize>(max_rpm: f64) -> [f32; N] {
+    from_fn(|i| (500.0 + (max_rpm - 500.0) * (i as f64 / (N - 1) as f64).powf(1.5)) as f32)
+}
+
+fn grid<const X: usize, const Y: usize>(x: [f32; X], y: [f32; Y], f: impl Fn(f64, f64) -> f64) -> Table<X, Y> {
+    Table { x, y, z: from_fn(|j| from_fn(|i| f(x[i] as f64, y[j] as f64) as f32)) }
+}
+
+fn lerp(t: &[(f64, f64)], x: f64) -> f64 {
+    let i = t.partition_point(|p| p.0 <= x).clamp(1, t.len() - 1);
+    let (a, b) = (t[i - 1], t[i]);
+    a.1 + ((x - a.0) / (b.0 - a.0)).clamp(0.0, 1.0) * (b.1 - a.1)
+}
+
+/// Steady manifold pressure (Pa) with the throttle `open_deg` open.
+fn steady_map(d: &EngineData, thr: &Throttle, rpm: f64, open_deg: f64) -> f64 {
+    let (mut lo, mut hi) = (5e3, P_ATM);
+    for _ in 0..50 {
+        let p = 0.5 * (lo + hi);
+        let drawn = d.ve(rpm, p) * p / (crate::engine::air::R_AIR * d.air.temperature_k) * d.geometry().displacement() * rpm / 120.0;
+        if thr.mass_flow(open_deg, P_ATM, crate::engine::air::T_AMB, p) > drawn { lo = p } else { hi = p }
+    }
+    0.5 * (lo + hi)
+}
+
+fn read<T: serde::de::DeserializeOwned>(path: &Path) -> anyhow::Result<T> {
+    toml::from_str(&std::fs::read_to_string(path).with_context(|| format!("{}: cannot read", path.display()))?)
+        .with_context(|| format!("{}: invalid component file", path.display()))
+}
+
+impl Tune {
+    pub fn for_run(cfg: &RunConfig, base: &Path, d: &EngineData) -> anyhow::Result<Tune> {
+        let e = cfg.engine.as_ref().context("the firmware tables need an [engine]")?;
+        if e.intake == Intake::Itb || e.dbw.is_some() { bail!("[stub] tables: the base tune knows the engine file's own throttle and plenum only, not `dbw` or `intake = \"itb\"`"); }
+        let mut rng = ChaCha8Rng::seed_from_u64(0);
+        let board = BoardFile::load(&base.join(&cfg.board))?.resolve(CornerMode::Typ, &mut rng)?;
+        let injector = match &e.injector { Some(p) => read(&base.join(p))?, None => InjectorSpec::default_for(d.injectors.flow_ccmin) };
+        let coil = match &e.coil { Some(p) => read(&base.join(p))?, None => CoilSpec::bosch_p50m() };
+        let cal = calibration(d, &injector, &coil, e.fuel_system, e.rail_bar);
+        if let Some(p) = cal.problem() { bail!("base tune: {p}"); }
+        Ok(Tune { cal, sensors: sensors(cfg, base, &board, d)? })
+    }
+}
+
+fn calibration(d: &EngineData, inj: &InjectorSpec, coil: &CoilSpec, fuel: FuelSystem, rail_bar: f64) -> Calibration {
+    let mut rng = ChaCha8Rng::seed_from_u64(0);
+    let max = d.geometry.max_rpm;
+    let idle = d.geometry.idle_rpm;
+    let kpa: [f32; 16] = from_fn(|i| 15.0 + 6.0 * i as f32);
+    let thr = Throttle { bore: d.air.throttle_bore_mm * 1e-3, closed_deg: d.air.throttle_closed_deg, cd: d.air.throttle_cd, leak: d.air.leak_mm2 * 1e-6 };
+    let open = 90.0 - d.air.throttle_closed_deg;
+    // Full load, a little short of best torque; more at part load, where the charge burns slowly.
+    let wot = [(500.0, 8.0), (1000.0, 12.0), (2000.0, 17.0), (3000.0, 21.0), (4000.0, 23.0), (6000.0, 26.0), (7500.0, 27.0)];
+    let spark = |rpm: f64, kpa: f64| {
+        let road = lerp(&wot, rpm) + 0.2 * (100.0 - kpa).clamp(0.0, 60.0);
+        // Around idle the advance falls as the speed rises, so that a dip in speed is answered with torque.
+        let at_idle = 14.0 - (rpm - idle) * 0.02;
+        let share = ((rpm - 1.3 * idle) / (0.7 * idle)).clamp(0.0, 1.0);
+        at_idle.clamp(8.0, 20.0) * (1.0 - share) + road * share
+    };
+    let typ_inj = Injector::new(inj, CornerMode::Typ, &mut rng);
+    let typ_coil = Coil::new(coil, CornerMode::Typ, &mut rng);
+    // 80 % of the typical current limit, so that even a fast coil spends little time limiting
+    let amps = 0.8 * coil.i_limit_a.typ;
+    let curve = |x: [f32; 8], y: [f64; 8]| Curve { x, y: y.map(|v| v as f32) };
+    Calibration {
+        displacement_cc: (d.geometry().vd * 1e6) as f32,
+        cylinders: d.geometry.cylinders as u8,
+        stoich_afr: AFR_ST as f32,
+        load: LoadSource::ManifoldPressure,
+        ve: grid(speeds(max), kpa, |r, p| d.ve(r, p * 1e3)),
+        lambda: grid(speeds(max), from_fn(|i| [20.0, 40.0, 60.0, 70.0, 80.0, 88.0, 95.0, 105.0][i]), |_, p| lerp(&[(0.0, 1.0), (70.0, 1.0), (95.0, 0.88), (110.0, 0.88)], p)),
+        advance: grid(speeds(max), kpa, spark),
+        fallback_tps_pct: (0..200).map(|i| i as f64 * 0.05).find(|p| steady_map(d, &thr, idle, p / 100.0 * open) > 22e3).unwrap_or(1.0) as f32,
+        map_estimate: grid(speeds(max), from_fn(|i| [0.0, 1.5, 3.0, 5.0, 8.0, 12.0, 17.0, 24.0, 35.0, 50.0, 70.0, 100.0][i]),
+            |r, pct| steady_map(d, &thr, r, pct / 100.0 * open) / 1e3),
+        // the bench manifold warms the air by a fixed amount: 12 K of the 60 K between 25 degC air and 85 degC coolant
+        coolant_share: Curve { x: [0.0, 5.0, 15.0, 40.0, 100.0, 300.0], y: [0.2; 6] },
+        manifold_l: d.air.manifold_l as f32,
+        ivc_btdc_deg: -d.ivc_local() as f32,
+        injector: InjectorCal {
+            flow_mg_ms: (typ_inj.flow_kg_s(inj.ref_bar) * 1e3) as f32,
+            ref_bar: inj.ref_bar as f32,
+            rail_bar: rail_bar as f32,
+            pressure: match fuel { FuelSystem::Return => FuelPressure::ManifoldReferenced, FuelSystem::Returnless => FuelPressure::Fixed },
+            dead_ms: curve(VOLTS, VOLTS.map(|v| typ_inj.dead_s(v as f64, inj.ref_bar) * 1e3)),
+            dead_ms_per_bar: inj.dead_ms_per_bar as f32,
+            // the injector's linear range, with room for its dead-time spread
+            min_ms: (inj.linear_min_ms * 1.15) as f32,
+        },
+        inj_end_btdc_deg: 400.0,
+        dwell_ms: curve(VOLTS, VOLTS.map(|v| typ_coil.time_to(amps, v as f64).unwrap_or(7.5e-3).min(7.5e-3) * 1e3)),
+        crank: curve(CLT, [4.0, 3.0, 2.0, 1.5, 1.3, 1.15, 1.1, 1.05]),
+        after_start: curve(CLT, [0.45, 0.35, 0.25, 0.18, 0.12, 0.08, 0.05, 0.05]),
+        after_start_s: 15.0,
+        warm_up: curve(CLT, [1.8, 1.5, 1.35, 1.2, 1.1, 1.03, 1.0, 1.0]),
+        crank_advance_deg: 8.0,
+        run_rpm: 400.0,
+        crank_rpm: 200.0,
+        flood_clear_pct: 90.0,
+    }
+}
+
+fn sensors(cfg: &RunConfig, base: &Path, board: &Board, d: &EngineData) -> anyhow::Result<SensorsConfig> {
+    let fe = |net: &str| -> anyhow::Result<(AnalogId, FrontEnd)> {
+        let a = board.analog.iter().find(|a| a.net == net).with_context(|| format!("the firmware tables need '{net}' in the board's [[input.analog]]"))?;
+        Ok((AnalogId(a.id as u8), FrontEnd { series_ohm: a.r_series_ohm as f32, shunt_ohm: a.r_shunt_ohm.map(|r| r as f32), pull_up_ohm: a.pull_up_ohm.map(|r| r as f32) }))
+    };
+    let supply = |net: &str, valid| -> anyhow::Result<SupplyConfig> { let (ch, fe) = fe(net)?; Ok(SupplyConfig { ch, fe, valid }) };
+    // `scale` turns the sensor file's unit into the firmware's
+    let sensor = |at: &Option<crate::config::SensorAt>, scale: f64, smooth_ms: f32| -> anyhow::Result<Option<SensorConfig>> {
+        let Some(at) = at else { return Ok(None) };
+        let (ch, fe) = fe(&at.net)?;
+        let (transfer, valid) = match crate::sensor::load(&base.join(&at.part))? {
+            SensorSpec::Linear { min, max, at_min_v, at_max_v, .. } => (
+                Transfer::Linear { min: (min * scale) as f32, at_min_v: at_min_v as f32, max: (max * scale) as f32, at_max_v: at_max_v as f32 },
+                ((at_min_v.min(at_max_v) - 0.25).max(0.1) as f32, (at_min_v.max(at_max_v) + 0.25).min(4.94) as f32)),
+            SensorSpec::Ntc { table, name, .. } => {
+                anyhow::ensure!(table.len() <= NTC_POINTS, "{name}: more than {NTC_POINTS} points");
+                (Transfer::Thermistor(from_fn(|i| { let p = table[i.min(table.len() - 1)]; (p[0] as f32, p[1] as f32) })), (-39.0, 149.0))
+            }
+        };
+        Ok(Some(SensorConfig { ch, fe, transfer, valid, smooth_ms }))
+    };
+    let s = &cfg.sensors;
+    Ok(SensorsConfig {
+        adc_vref: 3.3,
+        battery: supply("VBATT_SNS", (5.5, 18.0))?,
+        sensor_supply: supply("SENS5V_SNS", (4.5, 5.5))?,
+        map: sensor(&s.map, 1.0, 0.0)?,
+        tps: sensor(&s.tps1, 100.0 / (90.0 - d.air.throttle_closed_deg), 5.0)?,
+        clt: sensor(&s.clt, 1.0, 100.0)?,
+        iat: sensor(&s.iat, 1.0, 100.0)?,
+        map_window_deg: 720.0 / d.geometry.cylinders as f32,
+        fallback_v: 13.5,
+        fallback_clt_c: 80.0,
+        fallback_iat_c: 30.0,
+    })
+}

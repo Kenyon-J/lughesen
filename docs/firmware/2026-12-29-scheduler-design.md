@@ -33,7 +33,8 @@ compressions do not repeat each revolution would need the previous cycle; not su
 * **Spark** is timed by angle, **dwell** by time. Charging starts at predicted spark time minus dwell, armed at the last
   tooth before it. From then on the spark is always pending, and every tooth predicts it again until it fires. If a tooth
   shows that the spark angle has already gone by, it fires at once.
-* **Injection** starts at an angle and lasts a time.
+* **Injection** ends at an angle and lasts a time; one per cylinder and cycle (changed with the tables, see
+  2026-12-29-tables-design.md §4).
 * A constant command-to-coil delay is taken off both ignition edges.
 * Each event happens once per cycle, even when the plan moves across it.
 

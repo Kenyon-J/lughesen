@@ -5,6 +5,9 @@ use lughesen_hal::{Level, Note, OutputId, OutputScheduler, Slot, Telemetry, Tick
 
 pub const MAX_CYLINDERS: usize = 8;
 const CHANNELS: usize = 2 * MAX_CYLINDERS;
+/// Each cylinder gets one injection per engine cycle. Its cycle ends this many degrees after the planned end of
+/// injection: until then an injection whose start has gone by is still made, at once.
+const LATE_INJECTION_DEG: f32 = 120.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cylinder {
@@ -32,7 +35,8 @@ pub struct Plan {
     pub advance_deg: f32,
     /// 0: no spark.
     pub dwell_ticks: u32,
-    pub inj_start_btdc_deg: f32,
+    /// Where the injection ends; the start follows from the pulse length and the speed.
+    pub inj_end_btdc_deg: f32,
     /// 0: no injection.
     pub inj_ticks: u32,
     /// Fuel mass the injection is meant to deliver, for logging.
@@ -43,7 +47,7 @@ pub struct Plan {
 pub struct Skipped {
     /// Sparks left out because too little dwell remained.
     pub sparks: u16,
-    /// Injections left out because the injector was still open.
+    /// Injections left out because the injector was open until it was too late.
     pub injections: u16,
 }
 
@@ -89,6 +93,8 @@ pub struct Scheduler {
     plan: [Plan; MAX_CYLINDERS],
     spark: [Phase; MAX_CYLINDERS],
     inj: [Phase; MAX_CYLINDERS],
+    /// Degrees into its injection cycle at the last tooth, by cylinder.
+    inj_pos: [f32; MAX_CYLINDERS],
     /// Ignition of cylinder i at 2i, injection at 2i + 1.
     ch: [Option<Channel>; CHANNELS],
     skipped: Skipped,
@@ -111,13 +117,13 @@ impl Scheduler {
             ch[2 * i + 1] = channel(c.inj);
         }
         Some(Scheduler { cfg, cyl, plan: [Plan::default(); MAX_CYLINDERS], spark: [Phase::Waiting; MAX_CYLINDERS],
-            inj: [Phase::Waiting; MAX_CYLINDERS], ch, skipped: Skipped::default() })
+            inj: [Phase::Waiting; MAX_CYLINDERS], inj_pos: [0.0; MAX_CYLINDERS], ch, skipped: Skipped::default() })
     }
 
     /// Set the plan of firing position `i`. Angles that are not numbers switch the event off.
     pub fn set_plan(&mut self, i: usize, mut p: Plan) {
         if !p.advance_deg.is_finite() { p.dwell_ticks = 0; }
-        if !p.inj_start_btdc_deg.is_finite() { p.inj_ticks = 0; }
+        if !p.inj_end_btdc_deg.is_finite() { p.inj_ticks = 0; }
         if let Some(q) = self.plan.get_mut(i) { *q = p; }
     }
 
@@ -202,36 +208,34 @@ impl Scheduler {
         (at, angle, horizon): (Ticks, f32, u32), now: Ticks) {
         let Some(ch) = &mut self.ch[2 * i + 1] else { return };
         let plan = self.plan[i];
-        if let Phase::Armed(start) = self.inj[i] {
-            if let (Some(on), Some(off)) = (ch.on_at, ch.off_at) {
-                // not started yet: move the whole pulse
-                let d = wrap(start - angle, 720.0);
-                let new = if d > 360.0 { now } else { at.add(dec.ticks_to(d)) };
-                (ch.on_at, ch.off_at) = (Some(new), Some(new.add(off.since(on))));
-                return;
-            }
-            self.inj[i] = Phase::Spent;
-        }
-        let start = wrap(c.tdc_deg - plan.inj_start_btdc_deg, 720.0);
-        let d = wrap(start - angle, 720.0);
-        if self.inj[i] == Phase::Spent {
-            if !(180.0..540.0).contains(&d) { return; }
-            self.inj[i] = Phase::Waiting;
-        }
-        if plan.inj_ticks == 0 || d > 360.0 {
+        let end = 720.0 - LATE_INJECTION_DEG;
+        let pos = wrap(angle - (c.tdc_deg - plan.inj_end_btdc_deg) + end, 720.0);
+        let new_cycle = pos < self.inj_pos[i];
+        self.inj_pos[i] = pos;
+        if let (Phase::Armed(start), Some(on), Some(off)) = (self.inj[i], ch.on_at, ch.off_at) {
+            // not started yet: move the whole pulse
+            let d = start - pos;
+            let new = if d < 0.0 || new_cycle { now } else { at.add(dec.ticks_to(d)) };
+            (ch.on_at, ch.off_at) = (Some(new), Some(new.add(off.since(on))));
             return;
         }
-        let on = at.add(dec.ticks_to(d));
+        if new_cycle {
+            if self.inj[i] == Phase::Waiting && plan.inj_ticks > 0 && ch.busy() {
+                self.skipped.injections = self.skipped.injections.saturating_add(1);
+            }
+            self.inj[i] = Phase::Waiting;
+        }
+        // an open injector delays the next pulse
+        if self.inj[i] != Phase::Waiting || plan.inj_ticks == 0 || ch.busy() {
+            return;
+        }
+        let turn = dec.ticks_to(360.0).max(1) as f32;
+        let pulse = plan.inj_ticks.min((2.0 * turn * self.cfg.max_duty) as u32);
+        let start = (end - 360.0 * pulse as f32 / turn).max(0.0);
+        let on = if start <= pos { now } else { at.add(dec.ticks_to(start - pos)) };
         if on.is_ahead_of(at.add(horizon)) {
             return;
         }
-        if ch.busy() {
-            self.skipped.injections = self.skipped.injections.saturating_add(1);
-            self.inj[i] = Phase::Spent;
-            return;
-        }
-        let cycle = 2.0 * dec.ticks_to(360.0) as f32;
-        let pulse = plan.inj_ticks.min((cycle * self.cfg.max_duty) as u32);
         let on = if on.is_ahead_of(now) { on } else { now };
         (ch.on_at, ch.off_at) = (Some(on), Some(on.add(pulse)));
         self.inj[i] = Phase::Armed(start);

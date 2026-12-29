@@ -1,0 +1,47 @@
+# Ford 2.9 BOB on the firmware core's tables: start, idle, then the throttle snapped open at 3000 rpm.
+duration = "26s"
+seed = 1
+board = "../boards/generic.toml"
+corner = "typ"
+record_events = false
+
+[engine]
+file = "../engines/ford_bob.toml"
+
+[stub]
+tables = true   # sensors and base tune instead of a fixed plan
+
+[checks]
+# part tolerances (flow 2 %, dead time 10 %) and a battery step between planning and firing a pulse
+fuel_tol = 0.25
+
+[sensors]
+map = { net = "AN1", part = "../components/sensors/map_gm_1bar.toml" }
+tps1 = { net = "AN4", part = "../components/sensors/tps_track1.toml" }
+clt = { net = "AN2", part = "../components/sensors/ntc_gm.toml" }
+iat = { net = "AN3", part = "../components/sensors/ntc_gm.toml" }
+
+[[profile]]
+at = "0s"
+throttle_deg = 0.7
+load = { mode = "free" }
+starter = true
+[[profile]]
+at = "1.2s"
+throttle_deg = 0.7
+starter = false
+expect_running = true
+[[profile]]
+at = "19s"
+throttle_deg = 0.7
+load = { mode = "speed_hold", rpm = 900.0 }
+[[profile]]
+at = "20s"
+throttle_deg = 15.0
+load = { mode = "speed_hold", rpm = 3000.0 }
+[[profile]]
+at = "21s"
+throttle_deg = 15.0
+[[profile]]
+at = "21.1s"
+throttle_deg = 83.0

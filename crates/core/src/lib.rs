@@ -2,5 +2,8 @@
 //! MCU and on the virtual engine bench.
 #![cfg_attr(not(test), no_std)]
 
+pub mod control;
 pub mod decoder;
 pub mod scheduler;
+pub mod sensors;
+pub mod table;

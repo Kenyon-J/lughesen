@@ -74,4 +74,6 @@ pub struct PlantInfo {
     /// Cycle angle of the cam tooth.
     pub cam_deg: f64,
     pub max_rpm: f64,
+    /// Calibration for the firmware's tables, when the run asks for them (`[stub] tables = true`).
+    pub tune: Option<std::sync::Arc<crate::tune::Tune>>,
 }
