@@ -54,9 +54,9 @@ Then the fuelling, in the order of the review (`docs/firmware/2026-12-30-fuellin
 | 3. Fuel returns in steps after a cut: a depth of cut, decided like every other request (`docs/firmware/2026-12-29-overrun-design.md`, section 3) | done on the bench |
 | 4. Heat soak and hot restarts (`docs/firmware/2026-12-30-hot-restart-design.md`) | done on the bench; what is known at shut-off is stored with step 5 |
 | 4a. Last changes of shape before the settings freeze (`docs/firmware/2026-12-30-fuelling-architecture.md`, section 6); CI | done on the bench |
-| 5a. Settings: declared once with unit, range, page, level and origin; every model can be switched off; the spark of best torque (`docs/firmware/2026-12-30-settings-design.md`) | done on the bench, but for sensors, trigger wheel and firing order |
-| 5b. Why there is no fuel, or no spark; two logs: the latest of everything for gauges, and every input of every millisecond for replay | next |
-| 5c. Storage, the generated `.ini`, the tuning link | planned |
+| 5a. Settings: declared once with unit, range, page, level and origin; every model can be switched off; the spark of best torque (`docs/firmware/2026-12-30-settings-design.md`) | done on the bench, but for sensors, trigger wheel (with the kind of cam wheel) and firing order |
+| 5b. Why there is no fuel, or no spark; two logs: the latest of everything for gauges, and every input of every millisecond for replay, crank tooth times included | next |
+| 5c. Storage, with choices kept by name and not by their place in a list; the generated `.ini`, the tuning link | planned |
 | 5d. For the first start: a spark held at a fixed angle, earlier or later than the table's and idle's, within the outer limits; single outputs tested, only while no crank tooth comes; both gone at key-off. Features that are only watched, and do not learn | planned |
 | 6. Closed-loop fuelling, with learned trims and a learned wall | planned |
 | 7. Throttle monitor, before any electronic throttle runs on an engine; also a limit on the opening at a start, which thin air can drive fully open; and how long the least air may hold up torque after the foot comes off (268 Nm after 0.5 s on the LS1 at 20 °C) | planned |
@@ -86,6 +86,7 @@ Open points, each with the step before which it must be settled:
 | VR: tolerate losing the second tooth after the gap. While cranking, a large pulse after the gap (over about 2.1x the others on the bench) makes the conditioner drop the next tooth, and the decoder may then not sync (it never reports a wrong angle). Measure a real sensor first | the decoder above, a sensor measurement | planned |
 | Sequential injection and ignition scheduling (`crates/core`, design in `docs/firmware`): times predicted from the previous revolution, dwell by time, constant command-to-coil delay removed, all outputs served from six compare slots, no output left on when sync is lost | Model A timers, driver outputs | done on the bench |
 | Wasted spark and batch injection while only the crank position is known | the scheduler above | planned |
+| Faster start with a half-moon cam wheel: its level at the first gap says which revolution it is, without waiting for an edge. A cam lost while running already keeps its phase | kind of cam wheel in the settings (5a) | planned |
 | Dwell by battery voltage | supply measurement, tables | done on the bench |
 | Fuel, ignition and λ target tables, speed-density, with cranking, after-start and warm-up enrichment, and pressure predicted to valve closing (`crates/core`, design in `docs/firmware`) | sensors | done on the bench |
 | Fuel film compensation per cylinder: cold starts from -20 °C, throttle changes (`crates/core`) | the tables above, scheduler | done on the bench |
@@ -114,6 +115,7 @@ Open points, each with the step before which it must be settled:
 | DBW request-led transients: schedule wall-wetting enrichment with the throttle command, shape opening rate to what fuelling can follow, pre-set ignition for the new load, pre-empt boost | DBW | planned |
 | Knock response: a latest-allowed spark per cylinder, not a torque request | knock detection, the structure above | planned |
 | Knock detection (per bank), run just below the 1 kHz loop, due by the cylinder's next firing: angle windows from about TDC (onset is ~0–10° ATDC; a window opening at 10° misses the ringing peak), band energy with a window function (Hann keeps valve-closing bursts out of the knock bins), per-cylinder background tracked from quiet cycles and **frozen or rate-limited while knocking** (on the bench, sustained knock teaches an adaptive background to stop reporting it). Bench: 100 % of ≥ 1 bar cycles at 3000 rpm and 97 % at 6000 rpm with < 1 % false reports; start the background from a calibrated quiet level (seeding it from the first windows fails under knock at start-up) | knock front ends | planned |
+| Learned octane: one slow value between a careful and a bold spark table, so that a bad tank is not found out by knocking on every pull. Starts careful after refuelling and when what was learned is lost | knock detection, storage, `best_spark` | planned |
 | Cold-crank tolerance: run through supply dips (ignore sensor-supply sag while cranking) | supply monitoring | planned |
 
 ## Tier 3 — diagnostics
@@ -123,6 +125,9 @@ Open points, each with the step before which it must be settled:
 | Output fault reporting: open load / short to ground / short to battery per injector, ignition, aux and high-side output | output readback chain | planned |
 | Sensor-supply fault reporting | supply monitors | planned |
 | Plausibility checks (dual sensors, ranges) and fault codes | sensors | planned |
+| Misfire detection from the crank: tooth errors learned while coasting, with the compression's own speeding and slowing taken out by a model, since coasting is not even either. Report first; no fuel shut off for a cylinder on it before it has proved itself | overrun cut, tooth times in the log | planned |
+| Cylinder balance at idle from the same signal: shown to the tuner, not trimmed by itself, because a trim hides a leaking valve or a bad injector | misfire detection | planned |
+| Modelled exhaust temperature: from air, mixture and how late the spark is against the best one; asks for a richer mixture through the arbiter ("richest wins"). Reads too cold until `best_spark` is filled in | closed-loop fuelling, `best_spark` | planned |
 | Logging to SD (engine data + GPS where available) | SD | planned |
 | Tuner diagnostics: commanded vs actual throttle, lambda step response, injector duty | DBW, wideband | planned |
 
@@ -133,6 +138,8 @@ Open points, each with the step before which it must be settled:
 | Boost control (closed loop, barometric reference) | boost solenoid output, MAP, onboard baro | planned |
 | VVT (up to 4 cams) | cam inputs, solenoid outputs with freewheel diodes | planned |
 | Launch and traction control | vehicle/wheel speed (CAN or inputs) | planned |
+| Anti-jerk: driveline swings (about 3-8 Hz) damped by the spark. Spark adds torque only out of a reserve, so mostly it takes away. The bench needs a driveline that twists first | arbiter, a flexible driveline on the bench | planned |
+| Individual throttles: air from the opening, the pressure ratio and the air temperature (flow through an orifice) instead of a plain rpm × throttle table | manifold pressure at a fixed crank angle | planned |
 | Cruise control (DBW speed loop; dual-contact brake switch, clutch cancel, buttons or CAN keypad; cancel on any disagreement; own safety review) | DBW, vehicle speed | planned |
 | Staged / dual injection: up to 4 cyl × 2 port injectors on the injector drivers; port + DI split with an external DI box; 6+ cylinders as a special case | injector drivers | planned |
 | Flex fuel (ethanol content + fuel temperature) | frequency input | planned |
@@ -188,3 +195,4 @@ Open points, each with the step before which it must be settled:
 - 2026-12-30: fuelling reviewed against literature and production practice; port-wall doubt becomes a second, faster-drying estimate.
 - 2026-12-30: injectors flow more on short pulses, on the bench and in the firmware; the arbiter gets a floor under the air, so a snapped-shut throttle no longer floods cold engines.
 - 2026-12-30: a fuel cut has a depth, and the arbiter picks the cylinders; after coasting they get their fuel back one at a time.
+- 2026-12-30: ideas from production ECUs weighed. First misfire detection, then modelled exhaust temperature, and learned octane together with knock control.
