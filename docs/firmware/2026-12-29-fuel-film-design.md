@@ -18,8 +18,8 @@ fuel and a closing one gets less. No separate priming or acceleration table is n
   running they agree and the mixture is left alone. All three are settings. The earlier rule trusted a warm wall with at most 60 % of a charge's
   fuel, and went on injecting into flooded ports. Why this one, and how it was chosen:
   [fuelling review](2026-12-30-fuelling-architecture.md#1-throttle-snapped-shut).
-* **Shortest pulse:** half the injector's linear minimum. Below half of that, none. The earlier floor, just above the
-  linear minimum, doubled the fuel after the start flare.
+* **Shortest pulse:** 0.4 ms open. Below half of that, none. The wall is told what the pulse really gives.
+  *2026-12-30:* open time is a curve now: [injector design](2026-12-30-injector-design.md).
 * **Longest pulse:** 75 % of the engine cycle, so that the injector closes.
 
 ## Base tune
@@ -48,8 +48,9 @@ BOB, LS1, BP4W on the generic board. "Corners": every part and the film at min o
   the engines take at most 12 misfires from -20 °C (LS1).
 * **Closing the throttle at 5800 rpm** leaves too much fuel for up to a second (11–96 rich misfires on two of three engines at typ).
   Overrun fuel cut is the usual answer. *2026-12-29:* [it is there now](2026-12-29-overrun-design.md), for engines with a pedal sensor. It does not prevent the
-  first of them. *2026-12-30:* most came from the earlier limit on trust in the wall and are gone. From 5800 rpm the LS1 at typ still has 34; see the
+  first of them. *2026-12-30:* most came from the earlier limit on trust in the wall and are gone. With an electronic throttle the [air floor](2026-12-30-injector-design.md#2-least-air-that-burns) takes care of the rest.
+  With a cable, from 5800 rpm, the LS1 at typ still has 34; see the
   [fuelling review](2026-12-30-fuelling-architecture.md#1-throttle-snapped-shut).
 * **Half-warm walls unlike the tune** (50-65 °C, every film figure at its edge) can stall an engine that is revved and let go. See the
   [overrun design](2026-12-29-overrun-design.md#4-limits).
-* After the start flare some pulses are below the injector's linear range (`injector_small_pulse`).
+* After the start flare some pulses are too short for the injector to repeat well (`injector_small_pulse`).

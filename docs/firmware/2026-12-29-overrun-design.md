@@ -50,8 +50,9 @@ Ford 2.9 BOB, GM LS1, Mazda BP-4W; "corners" are every part at min, typical or m
 1900-4060 rpm by itself. With the foot off the cut now holds it at 1100-1980 rpm. It hunts between the two speeds, which is
 rough but safe.
 
-**Short pulses.** In `bob_idle.toml` they fall from 85 to 37, and to 13 with the wall rule of 2026-12-30. The rest come from a light charge after the start and just above idle, where the
-injector must open for less time than it meters well. That needs a correction for short pulses, not a cut.
+**Short pulses.** In `bob_idle.toml` they fall from 85 to 37, and to 13 with the wall rule of 2026-12-30. The rest come from a light charge after the start and just above idle.
+*2026-12-30:* the injector on the bench now gives short pulses more fuel, as real ones do, and the firmware [corrects for it](2026-12-30-injector-design.md). The count is
+of pulses below 0.7 ms, which such an injector does not repeat well: 27.
 
 **How much room is there?** 108 runs each: two ways of revving, six temperatures from 20 to 90 °C, every engine and corner. Counted are
 runs that stall, dip below 80 % or do not settle. (Measured with the wall rule before 2026-12-30, and a trust in half-warm walls of 0.8 instead of 1.0.)

@@ -62,6 +62,32 @@ fn a_reserve_is_air_held_back_by_a_late_spark() {
 }
 
 #[test]
+fn the_least_torque_there_can_be_is_known() {
+    // the latest spark leaves 0.7 of it
+    let floor = (Id(1), Request { air_at_least_pct: 40.0, ..Request::NOTHING });
+    assert_eq!(decided([needs(0, 5.0, 2.0), floor]).lowest_pct, 28.0);
+    assert_eq!(decided([needs(0, 30.0, 2.0), floor]).lowest_pct, 30.0, "more is needed");
+    assert_eq!(decided([needs(0, 5.0, 2.0), wants(2, 60.0)]).lowest_pct, 5.0, "what the driver adds is not part of it");
+}
+
+/// Air to burn in, not torque: the spark holds the torque at what was decided.
+#[test]
+fn the_highest_air_floor_opens_the_throttle_and_the_spark_keeps_the_torque() {
+    let floor = |id, pct| (Id(id), Request { air_at_least_pct: pct, ..Request::NOTHING });
+    let without = decided([needs(0, 30.0, 2.0)]);
+    let [a, b, c, bad] = [needs(0, 30.0, 2.0), floor(3, 40.0), floor(1, 35.0), floor(2, f32::NAN)];
+    for order in [[a, b, c, bad], [bad, c, b, a], [b, a, bad, c]] {
+        let d = decided(order);
+        assert_eq!((d.air_pct, d.air_by), (40.0, Some(Id(3))));
+        assert_eq!((d.torque_pct, d.at_least_pct, d.torque_by), (without.torque_pct, without.at_least_pct, without.torque_by));
+    }
+    assert_eq!(decided([a, floor(1, 31.0)]), without, "there is more air than that already");
+    // 36 of 40 % without any reserve asked for: 18 deg late, as in the test of the reserve
+    let d = decided([wants(0, 36.0), floor(1, 40.0)]);
+    assert!((d.spark_btdc - 2.0).abs() < 0.01, "{d:?}");
+}
+
+#[test]
 fn one_feature_is_enough_to_shut_the_fuel_off() {
     let no_fuel = |id| (Id(id), Request { no_fuel: true, ..Request::NOTHING });
     let [a, b, c] = [needs(0, 30.0, 2.0), no_fuel(2), no_fuel(1)];

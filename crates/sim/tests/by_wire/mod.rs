@@ -48,7 +48,10 @@ impl Run {
 static N: AtomicUsize = AtomicUsize::new(0);
 
 /// A start with the pedal up, at `clt` degC; the key is on for half a second before the starter turns, and is let go at 3 s. `then`: more profile.
-pub fn run(engine: &str, corner: &str, clt: f64, seconds: f64, then: &str) -> Run {
+pub fn run(engine: &str, corner: &str, clt: f64, seconds: f64, then: &str) -> Run { run_with("", engine, corner, clt, seconds, then) }
+
+/// The same with other parts on the engine: lines for the `[engine]` section.
+pub fn run_with(parts: &str, engine: &str, corner: &str, clt: f64, seconds: f64, then: &str) -> Run {
     let text = format!(r#"seed = 1
 duration = "{seconds}s"
 corner = "{corner}"
@@ -58,6 +61,7 @@ record_events = false
 fuel_film = {}
 file = "engines/{engine}.toml"
 log_period = "10ms"
+{parts}
 throttle = "dbw"
 dbw = "components/throttles/bosch_etb_70.toml"
 dbw_control = "firmware"

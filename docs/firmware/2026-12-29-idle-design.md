@@ -24,7 +24,8 @@ from the air there is.
 One rule, at every speed, whenever the driver's foot is off:
 
     torque = expected torque x (target / speed) + p x (target - speed)
-    reserve = one unannounced load, or more if the charge would become too thin to burn
+    reserve = one unannounced load
+    air     = at least 0.8 of idle's own charge
 
 | Part | Why |
 |---|---|
@@ -32,12 +33,11 @@ One rule, at every speed, whenever the driver's foot is off:
 | **x target / speed**: constant air per *second* | The throttle then stands still while the speed wanders. Constant torque per *stroke* opens it as the engine speeds up, and engines ran away after a blip |
 | **Speed is the predicted one** (`ahead`) | Air let in now arrives when the manifold has filled. The trend over 0.05 s is carried forward by most of that time |
 | **Reserve in Nm**, not percent | An air conditioning compressor asks the same of a small engine as of a big one |
-| **Least charge**: 80 % of idle's | With less, the cylinders hold mostly exhaust gas, nothing burns, and the fuel floods the ports |
-| **Air for wet ports**, up to twice idle's charge | After a closing throttle the port walls give up fuel whatever is injected. It gets the air it needs and the late spark takes the torque away |
-| **Learning** only near the target, at a steady speed, foot off, after the start | A flare, a stumble or a driven engine does not mean that the expected torque is wrong |
+| **Least charge**: 80 % of idle's, as learned | With less, the cylinders hold mostly exhaust gas, nothing burns, and the fuel floods the ports |
+| **Learning** only near the target (or if the least air has held it up for 3 s), at a steady speed, foot off, after the start | A flare, a stumble or a driven engine does not mean that the expected torque is wrong |
 
-The air for wet ports is worked out for lambda 0.75, a mixture that still burns. That matters for more than fuel: counted at lambda 1,
-the air for the fuel on the wall would be as much as the air that wetted it, and the engine would feed itself. At 0.75 it dies away.
+*2026-12-30:* the air for wet ports was part of this rule. It is a feature of its own now, `least_air`, and works while the driver is in
+charge too ([design](2026-12-30-injector-design.md#2-least-air-that-burns)).
 
 ## 3. The electronic throttle
 
@@ -75,7 +75,7 @@ All follow from the engine file (`crates/sim/src/tune.rs`), so there is one rule
 
 p and lead together have little room upwards: about 15 %. **An engine unlike these three will need them set for it.**
 
-The air for wet ports is not needed at these exact gains. It is kept for the room it gives: with p at 4.5 and lead at 0.6, three of the
+(Measured when the air for wet ports was still part of idle.) That air is not needed at these exact gains. It is kept for the room it gives: with p at 4.5 and lead at 0.6, three of the
 cases stall without it and none do with it.
 
 ## 5. Results

@@ -9,9 +9,6 @@ const R_AIR: f32 = 287.05;
 const BARO_SETTLE_MS: u16 = 1000;
 /// Full torque is what the engine makes on this manifold pressure, kPa.
 const FULL_KPA: f32 = 101.3;
-/// Lambda at which a charge still burns well. Below 1 also so that air for the fuel on the walls is always less than the air
-/// that wetted them: it must die away, not feed itself.
-const RICHEST: f32 = 0.75;
 /// The trend of the speed is taken over this long: a few firings, which each make the speed jump.
 const TREND_S: f32 = 0.05;
 /// Pedal below this, %: the driver's foot is off it.
@@ -50,6 +47,9 @@ pub struct Calibration {
     /// Intake valve closing, degrees before compression TDC: when a cylinder's air is settled.
     pub ivc_btdc_deg: f32,
     pub injector: Injector,
+    /// Richest lambda that still burns well. Below 1 also so that air for the fuel on the walls is always less than the air
+    /// that wetted them: it must die away, not feed itself.
+    pub richest: f32,
     pub inj_end_btdc_deg: f32,
     pub film: FilmCal,
     /// By battery voltage.
@@ -80,6 +80,7 @@ impl Calibration {
             (self.fallback_tps_pct >= 0.0 && self.fallback_tps_pct <= 100.0, "fallback throttle"),
             (self.coolant_share.valid(0.0, 1.0), "coolant share"),
             (self.injector.usable(), "injector"),
+            ((0.6..=0.95).contains(&self.richest), "richest mixture"),
             (self.manifold_l > 0.0, "manifold volume"),
             (self.ivc_btdc_deg.is_finite() && self.inj_end_btdc_deg >= self.ivc_btdc_deg && self.inj_end_btdc_deg < 720.0, "end of injection"),
             (self.film.usable(), "fuel film"),
@@ -168,8 +169,8 @@ impl Controller {
         let flow_g_s = self.facts.air_mg * 1e-3 * c.cylinders as f32 * r.rpm / 120.0;
         let charge_c = r.iat_c + c.coolant_share.at(flow_g_s) * (r.clt_c - r.iat_c);
         let air_mg = c.ve.at(r.rpm, map) * map * c.displacement_cc / (R_AIR * (charge_c + 273.15)) * 1e3;
-        self.facts = Facts { state, readings: *r, rpm_per_s, map_kpa: map, charge_c, air_mg, foot_off: foot_off(r), running_s, wet_pct: 0.0 };
-        self.facts.wet_pct = self.wet_pct();
+        self.facts = Facts { state, readings: *r, rpm_per_s, map_kpa: map, charge_c, air_mg, foot_off: foot_off(r), running_s, burnable_pct: 0.0 };
+        self.facts.burnable_pct = self.burnable_pct();
         self.facts
     }
 
@@ -204,14 +205,14 @@ impl Controller {
         100.0 * ve.at(rpm, kpa) * kpa / (ve.at(rpm, FULL_KPA) * FULL_KPA)
     }
 
-    /// Torque that the fuel coming off the port walls would make with the air it needs. Of the fuel for a cold engine only a
-    /// part burns: the enrichment says how much.
-    fn wet_pct(&self) -> f32 {
+    /// The least torque whose air burns the fuel coming off the port walls, which cannot be kept out. Of the fuel for a cold
+    /// engine only a part burns: the enrichment says how much.
+    fn burnable_pct(&self) -> f32 {
         let (c, f) = (&self.cal, &self.facts);
         if f.air_mg <= 0.0 || self.now.enrichment <= 0.0 { return 0.0; }
         let n = c.cylinders as usize;
-        let fuel_mg = (0..n).map(|i| self.film.from_wall(i, self.cycle_s, self.lead())).sum::<f32>() / n as f32;
-        let air_mg = fuel_mg / self.now.enrichment * c.stoich_afr * RICHEST;
+        let walls_mg = (0..n).map(|i| self.film.from_wall(i, self.cycle_s, self.lead())).sum::<f32>() / n as f32;
+        let air_mg = walls_mg / self.now.enrichment * c.stoich_afr * c.richest;
         self.torque_pct(f.map_kpa) * air_mg / f.air_mg
     }
 

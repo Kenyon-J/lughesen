@@ -24,6 +24,7 @@ pub fn cal() -> Calibration {
             open_ms: Curve { x: core::array::from_fn(|i| 4.0 * i as f32), y: core::array::from_fn(|i| i as f32) },
             dead_ms: Table { x: VOLTS, y: [1.0, 3.0, 3.5, 4.0], z: [-0.06, 0.0, 0.015, 0.03].map(|more| [3.2, 2.0, 1.25, 0.85, 0.7, 0.55, 0.47, 0.4].map(|v| v + more)) },
             shortest_ms: 0.4, max_duty: 0.75 },
+        richest: 0.75,
         inj_end_btdc_deg: 400.0,
         film: FilmCal { stick: curve(CLT, [0.0; 8]), dry_s: curve(CLT, [1.0; 8]), may_dry_faster: curve(CLT, [3.0; 8]), leanest: 1.05, richest: 0.7, rise_c: 0.0, rise_s: 1.0 }, dwell_ms: curve(VOLTS, [6.0, 3.8, 2.8, 2.2, 2.0, 1.8, 1.65, 1.5]),
         crank: curve(CLT, [4.0, 3.0, 2.0, 1.5, 1.3, 1.15, 1.1, 1.05]), after_start: curve(CLT, [0.5, 0.4, 0.3, 0.2, 0.1, 0.05, 0.05, 0.05]),
@@ -149,6 +150,7 @@ fn bad_calibrations_are_refused() {
     assert_eq!(bad(|k| k.lambda.z[0][0] = 0.0), Some("lambda table"));
     assert_eq!(bad(|k| k.advance.x[4] = 0.0), Some("advance table"));
     assert_eq!(bad(|k| k.injector.flow_mg_ms = 0.0), Some("injector"));
+    assert_eq!(bad(|k| k.richest = 0.4), Some("richest mixture"));
     assert_eq!(bad(|k| k.crank_rpm = 500.0), Some("cranking speeds"));
 }
 
@@ -207,7 +209,7 @@ fn the_injector_gets_time_to_close_and_tiny_pulses_are_left_out() {
 
 /// After a closing throttle the walls go on feeding the cylinders for the load that was.
 #[test]
-fn wet_walls_are_known_for_the_torque_they_feed() {
+fn wet_walls_are_known_for_the_air_they_need() {
     let mut film = cal();
     (film.film.stick, film.film.dry_s) = (curve(CLT, [0.8; 8]), curve(CLT, [5.0; 8]));
     let mut c = Controller::new(film).unwrap();
@@ -217,11 +219,22 @@ fn wet_walls_are_known_for_the_torque_they_feed() {
     };
     run(&mut c, 80.0, 400);
     let loaded = c.torque_pct(80.0);
-    assert!((0.4..0.75).contains(&(c.facts.wet_pct / loaded)), "steady: always less than there is, {} of {loaded}", c.facts.wet_pct);
+    assert!((0.4..0.75).contains(&(c.facts.burnable_pct / loaded)), "steady: always less than there is, {} of {loaded}", c.facts.burnable_pct);
     run(&mut c, 20.0, 3);
-    assert!(c.facts.wet_pct > 1.2 * c.torque_pct(20.0), "{} against {}", c.facts.wet_pct, c.torque_pct(20.0));
+    assert!(c.facts.burnable_pct > 1.2 * c.torque_pct(20.0), "{} against {}", c.facts.burnable_pct, c.torque_pct(20.0));
     run(&mut c, 20.0, 1000);
-    assert!(c.facts.wet_pct < c.torque_pct(20.0));
+    assert!(c.facts.burnable_pct < c.torque_pct(20.0));
+}
+
+/// Fuel on the walls needs air that dies away with it. Fuel still to be injected does not: it would hold the throttle open, be
+/// injected again, and an engine without a load would run away.
+#[test]
+fn fuel_that_can_be_left_out_asks_for_no_air() {
+    let mut k = cal();
+    k.injector.shortest_ms = 4.0;
+    let mut c = Controller::new(k).unwrap();
+    hold(&mut c, warm(), 11_000);
+    assert_eq!(c.facts.burnable_pct, 0.0);
 }
 
 /// The manifold takes its time to fill, with a sensor or without.

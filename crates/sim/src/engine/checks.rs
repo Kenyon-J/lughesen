@@ -195,7 +195,7 @@ pub fn engine_checks(d: &EngineData, board: &crate::boardfile::Board, bus: &mut 
         mk("stall", Kind::Stall, rpm, 0.0),
         mk("weak_spark", Kind::WeakSpark, mis, 0.0),
         mk("coil_overdwell", Kind::Pulse("coil held at its current limit too long"), bus.signal("engine.coil_overdwell"), 0.0),
-        mk("injector_small_pulse", Kind::Pulse("injection inside the non-linear small-pulse region"), bus.signal("engine.inj_small"), 0.0),
+        mk("injector_small_pulse", Kind::Pulse("injection too short to repeat"), bus.signal("engine.inj_small"), 0.0),
     ];
     for k in 0..d.geometry.cylinders {
         let net = format!("INJ{}_CMD", k + 1);

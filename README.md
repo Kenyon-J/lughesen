@@ -14,7 +14,7 @@ against, on an ordinary computer.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/bench_run_dark.svg">
-  <img alt="Engine speed over 20 seconds. The engine starts, flares to 1,800 rpm and settles at its 730 rpm idle target. A load switches in and it dips by about 100 rpm, then recovers. A stab at the pedal takes it to 2,850 rpm, and it comes back to idle without stalling." src="docs/images/bench_run_light.svg">
+  <img alt="Engine speed over 20 seconds. The engine starts, flares to 1,800 rpm and settles at its 730 rpm idle target. A load switches in and it dips by about 100 rpm, then recovers. A stab at the pedal takes it to 2,800 rpm, and it comes back to idle without stalling." src="docs/images/bench_run_light.svg">
 </picture>
 
 *A simulated Ford 2.9 V6, run by this firmware. It starts, settles at idle, takes a load that nobody told it about, and comes
@@ -43,9 +43,9 @@ cargo run --release -p lughesen-sim -- crates/sim/examples/bob_idle.toml --out s
 ```
 
 That is the run in the picture. The bench prints a verdict from 23 checks and writes every firing, injection and engine speed
-to `sim-out` as CSV. One check, `injector_small_pulse`, reports a failure for now: just after the
-start and just above idle, some injections are too short to be metered well. They need a correction for short pulses, which is
-[still to come](docs/firmware/2026-12-29-overrun-design.md#3-results).
+to `sim-out` as CSV. Two checks report failures, and both are known: some injections just
+after the start are too short to be repeated exactly, and one is caught by the alternator coming in.
+[Why](docs/firmware/2026-12-30-injector-design.md#5-limits).
 
 `cargo test --release` runs all the tests. [The bench guide](docs/bench/README.md) covers the other examples, engines, sensor
 faults and tolerance sweeps.
@@ -65,14 +65,15 @@ All on the virtual bench, with a Ford 2.9 V6, a GM LS1 V8 and a Mazda BP-4W four
 | Spark against the engine's true angle, through cranking and running | 99 % within 0.22° on the worst engine; 5 of 5,800 more than 0.5° out, none more than 0.7° |
 | Idle speed, −20 to 90 °C, every part at the edge of its tolerance | within 5 rpm of the target on average, 45 cases ([cold ones without the fuel film](docs/firmware/2026-12-29-idle-design.md#6-limits)) |
 | A 10 Nm load it was not told about | dips to no less than 75 % of idle speed, and recovers |
-| Mixture at warm idle, target λ 1 | 1.000–1.004; 0.947–1.063 with every part at the edge of its tolerance |
+| Mixture at warm idle, target λ 1 | 1.000–1.004; 0.946–1.055 with every part at the edge of its tolerance |
 | Starting from −20 to 100 °C, typical parts | all run; no misfires at 50 °C and above, at most 12 at −20 °C |
 
 **Working:** crank and cam decoding, spark and injection timing, sensors with fallbacks when one fails, fuel, spark and dwell
 tables, compensation for fuel that sticks to the port walls, [idle control](docs/firmware/2026-12-29-idle-design.md),
-[fuel shut off when coasting](docs/firmware/2026-12-29-overrun-design.md), and an electronic throttle.
+[fuel shut off when coasting](docs/firmware/2026-12-29-overrun-design.md), injectors whose short pulses flow more than their share, [enough air to burn what comes off wet walls](docs/firmware/2026-12-30-injector-design.md),
+and an electronic throttle.
 
-**Next:** injections too short to meter well, a smoother return of the fuel after coasting, hot restarts, saved settings and a
+**Next:** a smoother return of the fuel after coasting, hot restarts, saved settings and a
 tuning link, the electronic throttle's safety monitor, and running on the microcontroller itself.
 
 **Later:** closed-loop fuel control, knock response, launch and traction control, and more. The [roadmap](ROADMAP.md) has the

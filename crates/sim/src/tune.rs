@@ -10,7 +10,7 @@ use crate::{
 };
 use anyhow::{bail, Context};
 use lughesen_core::{
-    features::{Settings, driver, idle, overrun}, throttle::ThrottleCal,
+    features::{Settings, driver, idle, least_air, overrun}, throttle::ThrottleCal,
     film::FilmCal,
     control::{Calibration, LoadSource},
     injector::{FuelPressure, Injector as InjectorCal},
@@ -88,7 +88,10 @@ impl Tune {
         let mut features = Settings { cranking_spark: Some(Default::default()), ..Settings::default() };
         if plate.is_some() {
             let idle = idle(d);
-            (features.driver, features.overrun, features.idle) = (Some(pedal()), Some(overrun(&idle)), Some(idle));
+            (features.driver, features.overrun) = (Some(pedal()), Some(overrun(&idle)));
+            // 2.75 is enough for every throttle snapped shut from 4500 and 5800 rpm, 0 to 90 degC
+            features.least_air = Some(least_air::Settings { most_pct: Curve { y: idle.torque_pct.y.map(|t| 3.0 * t), ..idle.torque_pct } });
+            features.idle = Some(idle);
         }
         Ok(Tune { cal, sensors: sensors(cfg, base, &board, d)?, features, throttle: plate.map(|t| position(&t, d)) })
     }
@@ -146,9 +149,11 @@ fn calibration(d: &EngineData, inj: &InjectorSpec, coil: &CoilSpec, fuel: FuelSy
             open_ms: { let ms = [0.0, 0.5, 0.75, 1.0, 2.0, 4.0].map(|k| k * inj.short_until_ms);
                 Curve { x: ms.map(|t| (typ_inj.open_kg(t * 1e-3, inj.ref_bar) * 1e6) as f32), y: ms.map(|t| t as f32) } },
             dead_ms: grid(VOLTS, [2.0, 3.0, 4.0, 5.0], |v, bar| typ_inj.dead_s(v, bar) * 1e3),
+            // Shorter than what repeats: at 0.4 ms the fuel varies by some 9 %, but rounding up to 0.7 ms would add 75 %.
             shortest_ms: 0.4,
             max_duty: 0.75,
         },
+        richest: 0.75,
         inj_end_btdc_deg: 400.0,
         film: FilmCal { stick: curve(WALL, WALL.map(|t| film.stick(t as f64))), dry_s: curve(WALL, WALL.map(|t| film.dry_s(t as f64))),
             // Estimates. Warm, 3 to 6 do about equally well: docs/firmware/2026-12-30-fuelling-architecture.md, section 1.
@@ -201,7 +206,7 @@ fn idle(d: &EngineData) -> idle::Settings {
     let fill_s = d.air.manifold_l / (d.ve(warm, 25e3) * displacement * 1e3 * warm / 120.0);
     let p = 6.0 / agility;
     idle::Settings { target_rpm: curve(target), torque_pct: curve(torque), start_pct: 10.0, start_s: 1.5, reserve_pct: (LOAD_NM / nm) as f32,
-        p: p as f32, i: (2.2 * p) as f32, most_trim_pct: 8.0, learn_within_rpm: 300.0, lead_s: (0.7 * fill_s) as f32 }
+        p: p as f32, i: (2.2 * p) as f32, most_trim_pct: 8.0, learn_within_rpm: 300.0, learn_after_s: 3.0, lead_s: (0.7 * fill_s) as f32, least_charge: 0.8 }
 }
 
 /// Estimates. A cold engine keeps its fuel: its port walls take many seconds to dry and to wet again.

@@ -39,5 +39,6 @@ features! {
     cranking_spark: CrankingSpark,
     driver: Driver,
     idle: Idle,
+    least_air: LeastAir,
     overrun: Overrun,
 }

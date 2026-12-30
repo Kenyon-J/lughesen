@@ -42,6 +42,24 @@ fn comes_back_to_idle_after_the_pedal() {
 
 /// Judged by torque: near the closed stop the spark does much of the work and the plate hardly moves. Touching the pedal
 /// already gives torque, since idle lets its reserve go, so the pedal's own share shows between two small openings.
+/// Real parts, from their data sheets: the smaller is a little large for these engines, the larger twice too large.
+#[test]
+fn idles_on_real_injectors() {
+    let mut cases: Vec<_> = ["ford_m39", "ford_lu60"].iter().flat_map(|p| everywhere(&[-20.0, 20.0, 90.0]).into_iter().filter(|x| x.1 == "typ").map(move |x| (*p, x.0, x.1, x.2))).collect();
+    // the least air once held this one at 1800 rpm for good
+    cases.push(("ford_m39", "ford_bob", "min", -20.0));
+    all(cases, |&(part, e, corner, clt)| {
+        let r = run_with(&format!("injector = \"components/injectors/{part}.toml\""), e, corner, clt, 44.0, "");
+        let l: Vec<f64> = r.lambda.iter().filter(|x| x[0] > 42.0).map(|x| x[1]).collect();
+        let l = l.iter().sum::<f64>() / l.len() as f64;
+        println!("{part} {e} {corner} {clt}: {:.0} for {:.0} rpm, lambda {l:.3}", r.mean(1, 40.0, 44.0), r.target);
+        r.idles(40.0, 44.0)?;
+        // a cold engine is meant to run rich
+        if clt == 90.0 && (l - 1.0).abs() > 0.03 { return Err(format!("lambda {l:.3}")); }
+        Ok(())
+    });
+}
+
 #[test]
 fn the_pedal_has_no_dead_travel_and_reaches_full_throttle() {
     all(ENGINES.to_vec(), |&e| {

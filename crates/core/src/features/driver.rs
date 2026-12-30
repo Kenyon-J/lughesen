@@ -1,4 +1,4 @@
-//! The pedal, as torque. It starts from what the engine needs to keep going, so it has no dead travel.
+//! The pedal, as torque. It starts from the least the engine makes without a foot on it, so it has no dead travel.
 use super::Feature;
 use crate::{facts::Facts, request::{Decision, Request}, table::Curve};
 
@@ -24,7 +24,7 @@ impl Feature for Driver {
         let pressed = facts.readings.pedal_pct.filter(|_| !facts.foot_off).map_or(0.0, |p| self.s.pedal.at(p));
         self.share = pressed.max(self.share - 1e-3 / self.s.release_s);
         if self.share <= 0.0 { return Request::NOTHING; }
-        Request { wanted_pct: last.at_least_pct + self.share * (100.0 - last.at_least_pct), ..Request::NOTHING }
+        Request { wanted_pct: last.lowest_pct + self.share * (100.0 - last.lowest_pct), ..Request::NOTHING }
     }
 }
 
@@ -38,14 +38,14 @@ mod tests {
     }
     fn wanted(d: &mut Driver, pedal: Option<f32>) -> f32 {
         let facts = Facts { readings: Readings { pedal_pct: pedal, ..Readings::default() }, foot_off: pedal.is_none_or(|p| p < 2.0), ..Facts::default() };
-        d.ask(&facts, &Decision { at_least_pct: 20.0, ..Decision::default() }).wanted_pct
+        d.ask(&facts, &Decision { at_least_pct: 15.0, lowest_pct: 20.0, ..Decision::default() }).wanted_pct
     }
 
     #[test]
     fn starts_at_the_idle_level_and_ends_at_all_there_is() {
         let mut d = driver();
         assert_eq!(wanted(&mut d, Some(0.0)), 0.0);
-        assert!((wanted(&mut d, Some(5.0)) - 24.0).abs() < 0.01, "already more than idle's 20");
+        assert!((wanted(&mut d, Some(5.0)) - 24.0).abs() < 0.01, "already more than the 20 there are without a foot");
         assert_eq!(wanted(&mut d, Some(100.0)), 100.0);
     }
 

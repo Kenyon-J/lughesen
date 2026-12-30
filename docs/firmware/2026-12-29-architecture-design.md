@@ -155,6 +155,7 @@ Afterwards an independent **monitor** checks the result, and only then is the wa
 | Torque **at least**: idle, anti-stall | highest | 0 % |
 | Torque **ceiling**: rev limit, limp, engine protection | lowest | 100 % |
 | Torque **reserve**: idle, a load about to switch on, catalyst heating | highest | 0 % |
+| **Air** at least: enough for the charge to burn | highest | 0 % |
 | Mixture for protection: hot exhaust, knock | richest | no demand |
 | Latest-allowed spark, **per cylinder**: knock | most retarded | the spark table |
 | No fuel at all: overrun | one is enough | fuel |
@@ -178,6 +179,9 @@ Production torque structures split one torque target into two paths [1, 2], and 
 * **The air path** gets the torque target plus the reserve, corrected for how efficient the present spark and mixture are.
 * **The spark path** gets the torque target alone. With a reserve, the throttle is a little too open and the spark a little
   late, so torque can go *up* as quickly as down. Idle needs this: from best spark there is nothing left to add.
+* **Air at least** is a floor under the air path and asks for no torque. Where it is above torque plus reserve it sets the throttle, and
+  the late spark holds the torque back as far as it can. The pedal then starts from the least torque there can be
+  ([design](2026-12-30-injector-design.md#2-least-air-that-burns)).
 * A limit says whether it is **quick** or **lasting**. Quick limits act on spark and cuts and leave the air alone, so torque
   returns at once. Lasting limits close the throttle too.
 
@@ -190,7 +194,7 @@ the next tick.
 catalyst damages it. Cutting spark alone is a separate, deliberate choice for competition use.
 
 Torque is relative, 0-100 %, converted to throttle and spark by simple tables at first. A real torque model can replace those
-tables later without any feature noticing. The pedal map starts at the idle level, so the pedal has no dead travel.
+tables later without any feature noticing. The pedal map starts at the least torque there is without a foot on it, so the pedal has no dead travel.
 
 There is no `limp` flag to check all over the code. Limp is a lower torque ceiling. Conditions that several features need,
 such as "driver's foot is off", are facts, worked out once.

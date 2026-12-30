@@ -16,8 +16,9 @@ and records it. The designs beside this file give the models, their sources and 
 | `sweep_v8.toml` | A `[sweep]` table: every combination, in parallel |
 | `wideband_validation.toml` | The wideband controller from cold (`[stub] wideband = { mode = "bosch" }`) |
 
-`bob_idle.toml` and `bob_tables.toml` fail `injector_small_pulse` for now: when the speed falls from a flare some pulses are below the
-injector's linear range (see the [overrun design](../firmware/2026-12-29-overrun-design.md#3-results)).
+`bob_idle.toml` and `bob_tables.toml` report two failures. `injector_small_pulse`: when the speed falls from a flare some pulses are
+shorter than the injector repeats well, so their fuel varies by 5 to 9 %. That is better than the surplus of longer ones (see the [injector design](../firmware/2026-12-30-injector-design.md)).
+`fuel_accuracy`: one pulse is caught by the alternator coming in between planning and firing.
 
 | File written | When |
 |---|---|

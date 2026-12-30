@@ -63,9 +63,6 @@ impl Injector {
         Pulse { ms: dead + open, fuel_mg: self.fuel_in(open) * more_flow }
     }
 
-    /// Fuel of the shortest pulse.
-    pub fn least_mg(&self, across_bar: f32) -> f32 { self.fuel_in(self.shortest_ms) * self.more_flow(across_bar) }
-
     /// Flow against that at the reference pressure.
     fn more_flow(&self, across_bar: f32) -> f32 { libm::sqrtf(across_bar / self.ref_bar) }
 
@@ -132,7 +129,6 @@ pub(crate) mod tests {
     fn what_it_cannot_give_it_comes_nearest_to() {
         let i = m39();
         let least = 0.696 * 6.145;
-        close(i.least_mg(2.7), least);
         assert_eq!(i.pulse(0.45 * least, 2.7, 14.0, 0.12), Pulse::default(), "nothing is nearer");
         let p = i.pulse(0.55 * least, 2.7, 14.0, 0.12);
         close(p.ms, 0.696 + 0.904);

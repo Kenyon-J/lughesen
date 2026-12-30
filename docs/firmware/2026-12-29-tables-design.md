@@ -28,7 +28,7 @@ Speed density: `air = VE(rpm, MAP) · MAP · V / (R · T)`, `fuel = air / (AFR �
 
 * Charge temperature lies between intake air and coolant, by a share that depends on air flow. Adaptronic ("heat soak")
   and rusEFI (tCharge: coolant at no flow, air at high flow) document the same idea.
-* Pulse = fuel / flow (by √ΔP) + dead time (battery voltage, pressure), never below the injector's linear range.
+* Pulse = fuel / flow (by √ΔP) + dead time (battery voltage, pressure). *2026-12-30:* flow is [a curve](2026-12-30-injector-design.md).
 * Injection is timed by its **end**, 400° before compression TDC, onto the closed intake valve. Adaptronic gives about 380°
   or more for this, Haltech training 360–450°.
 * Cranking has its own enrichment by coolant temperature; running uses warm-up times a fading after-start addition.

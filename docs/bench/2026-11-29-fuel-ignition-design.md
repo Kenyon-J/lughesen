@@ -35,17 +35,17 @@ Default rail 3.0 bar. The engine sees ΔP per injection from the manifold pressu
 High-impedance saturated injectors (the board's drivers are saturated low-side switches). Model, as injector makers
 characterise them:
 
-* delivered mass = Qstat · √(ΔP / ΔP_ref) · max(0, pulse − dead(V, ΔP)), ρ_fuel 740 kg/m³;
+* delivered mass = Qstat · √(ΔP / ΔP_ref) · (t + (short_flow − 1) · min(t, short_until)), with t = max(0, pulse − dead(V, ΔP)), ρ_fuel 740 kg/m³.
+  *2026-12-30:* two slopes, the way Ford publishes them: a short pulse flows more per ms. By default 22 % more up to 1.13 ms, like the M-9593-M39;
 * dead time from a table against supply voltage at the reference pressure, plus a pressure coefficient
   (ms per bar above the reference);
-* a small-pulse region: below `linear_min_ms` effective pulse, flow is scaled by a configurable factor curve
-  (default ±5 % scatter, seeded per injection) — the region firmware should avoid;
+* below `repeatable_ms` (default 0.7) the open time varies with a standard deviation of 5 % of that time, seeded per injection (an estimate);
 * electrical: coil resistance and inductance give the drive current (i = V/R (1 − e^(−t/τ))), recorded and checked
   against the board's driver current rating when the board file gives one (a low-impedance injector on a saturated
   driver fails this check).
 
 Library: EV14-class high-impedance injectors at 210, 315, 440, 550 and 1000 cc/min (12 Ω, dead-time table below),
-with ranges. Default dead-time table (estimate built from Ford Racing data for an EV14 550 cc, 0.538 ms at 14 V and
+with ranges, and Ford's M-9593-M39 and M-9593-LU60 from their data sheets. Default dead-time table (estimate built from Ford Racing data for an EV14 550 cc, 0.538 ms at 14 V and
 0.846 ms at 12 V, and the published shape of dead-time curves, steepest below 10 V):
 
 | V | 6 | 8 | 10 | 12 | 14 | 16 |
@@ -92,7 +92,7 @@ the engine file's `[injectors]` becomes the default injector.
 | `weak_spark` | a spark below the minimum energy (counted as a misfire reason too) |
 | `coil_overdwell` | a coil sits at its current limit longer than a set time (default 1 ms; coil heating) |
 | `fuel_accuracy` | delivered fuel differs from `FuelPlanned` by more than a set tolerance (default 3 %) |
-| `injector_small_pulse` | an injection's effective pulse lies below the injector's linear minimum |
+| `injector_small_pulse` | an injection's open time is shorter than the injector repeats well |
 | `driver_current` | an output's load current exceeds the board's driver rating (board files that give one) |
 
 ## 5. Data
@@ -103,7 +103,7 @@ planned fuel. `engine.csv` gains `vbat`, alternator and starter current.
 ## 6. Validation
 
 1. Coil model reproduces the P50-M dwell table (time to reach 5–10 A at 6–30 V) within 10 %.
-2. Injector: delivered mass at 14 V, 3 bar equals Qstat × (pulse − 0.54 ms) within 0.5 %; at 9 V the same pulse
+2. Injector: delivered mass at 14 V, 3 bar follows the two slopes within 0.5 %; at 9 V the same pulse
    delivers measurably less (the dead-time effect firmware must compensate); flow scales with √ΔP.
 3. Returnless at part load delivers more per pulse than at WOT, matching the injector model's √ΔP and dead-time
    prediction within 1 % (at about 19 kPa MAP: ΔP 3.83 bar, +12.2 %); return-type is constant.

@@ -1,9 +1,9 @@
 # Fuelling architecture: review and proposal
 
-Date: 2026-12-30. **Approved; step 1 (section 1) is built, the rest is not.** It covers six weak spots found on the bench, what the literature and production
+Date: 2026-12-30. **Approved; steps 1 and 2 are built, the rest is not.** It covers six weak spots found on the bench, what the literature and production
 practice say, and what we should do. Figures marked *bench* were measured for this review. Those for rules that do not exist yet come from
 throw-away prototypes, which have not been through the full test suite. The rule first proposed in section 1 did not survive its tests; what replaced it, and why,
-is told there.
+is told there. Step 2 has [a design of its own](2026-12-30-injector-design.md), which corrects sections 1 and 3 in three places.
 
 Sources are marked **[full]** read whole, **[part]** partly read, **[extract]** abstract or search extract only.
 
@@ -13,7 +13,7 @@ Sources are marked **[full]** read whole, **[part]** partly read, **[extract]** 
 |---|---|---|---|
 | 1 | 40-70 misfires as the throttle snaps shut | **Our own limit** on how much fuel the wall is trusted to give: we kept injecting into flooded ports | A better rule for doubting the wall. **Built:** 0 misfires, warm |
 | 2 | Torque step as the fuel returns | All cylinders at once. Spark is already late and the walls already compensated | Return cylinders in steps |
-| 3 | 37 `injector_small_pulse` failures | The firmware assumes a straight-line injector; the bench only adds scatter, so it cannot test a cure | A curve for short pulses, on the bench first |
+| 3 | 37 `injector_small_pulse` failures | The firmware assumes a straight-line injector; the bench only adds scatter, so it cannot test a cure | A curve for short pulses, on the bench first. **Built** |
 | 4 | Half-warm stalls | Port walls unlike the tune | Rule 1 helps and does not cure. A lambda sensor is too late for the event itself, but can teach the wall figures |
 | 5 | Hot restarts | Not modelled. Fuel vapour matters more than the air sensor | Heat soak on the bench, then a hot-restart correction |
 | 6 | Settings | Four settings change *shape*; the rest only add | Fix those four, then build `cal` |
@@ -84,7 +84,7 @@ Every setting from 2 to 6 times beats what was there, so no single value carries
 * `richest` cannot go far. With less doubt when cold, 0.65 brings rich misfires back on the LS1, and from 0.8 half-warm engines stall more (0.85: 6 went wrong, 2 stalled).
 * Cold walls get little doubt, because fuel added in doubt sticks and keeps them flooded: with 3 times at every temperature the LS1 took 5 s longer to settle at 20 °C.
 * **At 20 °C a snapped-shut throttle still floods:** 41 to 134 rich misfires from 4500 rpm, typical parts, none at 50 °C. The injectors are shut for most of them (checked: no injection from
-  0.3 s after the lift on), so the walls alone are too much. Only more air, or shutting the throttle more slowly, helps there: the air floor below.
+  0.3 s after the lift on), so the walls alone are too much. Only more air, or shutting the throttle more slowly, helps there: the air floor below. *Step 2:* none are left.
 * **From 5800 rpm** the LS1 still misfires 34 times, warm, typical parts, and engines whose walls hold the most 56 to 221 times.
 * **The LS1 with the least friction** dips to 85-94 % of idle speed when it is revved and let go, depending on the moment. The old rule gave 77-91 %, and its test passed by the luck of one moment.
   The test now tries 16.
@@ -94,6 +94,9 @@ Every setting from 2 to 6 times beats what was there, so no single value carries
 "normal combustion lower limit" while decelerating [7, part; its concern is exhaust gas recirculation]. The Denso form suits us best, because it is a
 fact and not a timer. We have two pieces of it already: `wet_pct` and idle's constant `LEAST_CHARGE`. **Merge them into one fact, `burnable_pct`**: the
 least torque whose air burns, given wall fuel, the shortest pulse and exhaust gas left in the cylinder. Idle asks for it as its floor. It moves to step 2, because it needs the shortest pulse from there.
+
+**Built in step 2, but not merged:** the fact covers wall fuel alone. The shortest pulse and exhaust gas did not belong in it: see
+[why](2026-12-30-injector-design.md#two-things-the-review-had-wrong).
 
 ## 2. Fuel return
 
@@ -131,6 +134,8 @@ The bench has no driveline. It can show the torque's shape, not whether a car je
 3. **Dead time as a table** of voltage and pressure, in place of a curve and one slope.
 4. **Below the shortest repeatable pulse:** ask for more air first (`burnable_pct`). If that is not enough, give the shortest pulse if the charge still burns
    (λ above 0.75), else none. No cylinder cut is needed.
+*As built:* a pulse too small to give is rounded to the nearest of none and the shortest; no more air is asked for its sake.
+
 5. **The check** then fails on a pulse below the *repeatable minimum*, and a new one on the mixture error short pulses cause. The present check flags normal use.
 
 ## 4. Half-warm stalls
@@ -183,15 +188,17 @@ and pressure; key-off and restart in one run; port films that dry meanwhile. The
 | Setting | Now | Becomes |
 |---|---|---|
 | `film.most_from_wall` | curve, share of a charge | **done:** `film.may_dry_faster` curve by wall °C; `film.leanest`, `film.richest` λ |
-| `injector.min_ms`, straight-line flow | scalar | `injector.open_ms` curve by mg; `injector.min_pulse_ms` |
-| `injector.dead_ms`, `dead_ms_per_bar` | curve and slope | `injector.dead_ms` table, V × bar |
+| `injector.min_ms`, straight-line flow | scalar | **done:** `injector.open_ms` curve by mg; `injector.shortest_ms` |
+| `injector.dead_ms`, `dead_ms_per_bar` | curve and slope | **done:** `injector.dead_ms` table, V × bar |
 | `film.stick`, `film.dry_s` | curves by wall °C | the same, times `film.stick_load`, `film.dry_load`: tables, rpm × kPa, **all 1.0** until measured |
 
 New ones:
 
 | Setting | Type | Unit |
 |---|---|---|
-| `burnable.least_air` | table, rpm × coolant | % torque |
+| **done:** `richest` | scalar | λ |
+| **done:** `idle.least_charge` | scalar | share of idle's charge |
+| **done:** `least_air.most_pct` | curve by coolant | % torque |
 | `overrun.return_step_s`, `overrun.return_step_pedal_s` | scalars | s; start at 0.1 and 0.03 [8] |
 | `overrun.cylinders_per_step` | scalar | count |
 | `charge.sensor_lag_s` | curve by air flow | s |
@@ -207,7 +214,7 @@ Unchanged: `ve`, `lambda`, `coolant_share`, `crank`, `after_start`, `warm_up`, `
 ## 7. Order
 
 1. **The wall rule**, then the full suite, sabotage and margins. *Built.* Then `overrun-cut` can merge.
-2. **Injector:** bench slope, then the curve, dead-time table and checks; `burnable_pct`.
+2. **Injector:** bench slope, then the curve, dead-time table and checks; `burnable_pct`. *Built.*
 3. **Return in steps:** `cut` in place of `no_fuel`, decided by the arbiter like any other request.
 4. **Heat soak:** bench, then charge temperature and hot restart.
 5. **`cal`: settings, storage, tuning link.** All shapes are now settled.

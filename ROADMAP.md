@@ -50,8 +50,8 @@ Then the fuelling, in the order of the review (`docs/firmware/2026-12-30-fuellin
 | Step | Status |
 |---|---|
 | 1. A better rule for how far the port-wall estimate is trusted: no rich misfires on a snapped-shut throttle, warm | done on the bench |
-| 2. Injector model with a curve for short pulses, on the bench first; least air that still burns | next |
-| 3. Fuel returns in steps after a cut: a depth of cut, decided like every other request | planned |
+| 2. Injector model with a curve for short pulses, on the bench first; least air that still burns (`docs/firmware/2026-12-30-injector-design.md`) | done on the bench |
+| 3. Fuel returns in steps after a cut: a depth of cut, decided like every other request | next |
 | 4. Heat soak and hot restarts | planned |
 | 5. Settings schema, tuning link and storage | planned |
 | 6. Closed-loop fuelling, with learned trims and a learned wall | planned |
@@ -80,7 +80,8 @@ Then the fuelling, in the order of the review (`docs/firmware/2026-12-30-fuellin
 | Fuel film compensation per cylinder: cold starts from -20 °C, throttle changes (`crates/core`) | the tables above, scheduler | done on the bench |
 | Alpha-N and blended load; extra injections during a fast throttle opening; per-cylinder trims | the tables above | planned |
 | Overrun fuel cut | idle control | done on the bench |
-| Correction for injections too short for the injector's linear range | the tables above, a measured injector | planned |
+| Correction for short injections: open time as a curve, dead time by voltage and pressure | the tables above | done on the bench |
+| The same with a measured injector, and how well it repeats below its published shortest pulse | an injector and a flow bench | planned |
 | Sensor acquisition: ratiometric to the measured sensor supply, thermistor tables, manifold pressure averaged over a firing interval, range checks with fallbacks, reported as `Note::SensorFault` (`crates/core`) | ADC | done on the bench |
 | ADC sample time per channel per the hardware report; manifold pressure at a fixed crank angle for individual throttles (runner pressure swings ~36 kPa per cycle at part load) | sensor acquisition | planned |
 | Safety gating: watchdog served only when every part reported in, in order; output enable; limp as a lower torque ceiling; fail-safe defaults | watchdog, output-enable chain | planned |
@@ -174,3 +175,4 @@ Then the fuelling, in the order of the review (`docs/firmware/2026-12-30-fuellin
 - 2026-12-29: every cylinder, the sensors, tables and fuel film run in the structure; the one-cylinder skeleton is gone.
 - 2026-12-29: idle control and the electronic throttle, as requests for torque; on the bench, burn angles that depend on the charge.
 - 2026-12-30: fuelling reviewed against literature and production practice; port-wall doubt becomes a second, faster-drying estimate.
+- 2026-12-30: injectors flow more on short pulses, on the bench and in the firmware; the arbiter gets a floor under the air, so a snapped-shut throttle no longer floods cold engines.

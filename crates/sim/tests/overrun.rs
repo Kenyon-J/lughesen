@@ -92,3 +92,22 @@ fn a_gear_change_and_a_cold_engine_keep_their_fuel() {
         Ok(())
     });
 }
+
+/// Let go at full throttle, held at speed as a car in gear holds it: every charge gets the air to burn the fuel that comes off
+/// its port wall, and the driver still feels the foot come off.
+#[test]
+fn a_throttle_snapped_shut_floods_no_cylinder() {
+    // not 0 degC and 5800 rpm: the injectors then cannot wet the walls fast enough for full throttle, and nothing burns to begin with
+    let cases = ENGINES.iter().flat_map(|e| [(0.0, 4500.0), (20.0, 4500.0), (20.0, 5800.0), (90.0, 4500.0), (90.0, 5800.0)].map(|(t, n)| (*e, t, n)));
+    all(cases.collect(), |&(e, clt, rpm)| {
+        let r = run(e, "typ", clt, 15.0, &driven(&[(7.0, 1000.0, 0.0), (8.0, rpm, 100.0), (12.0, rpm, 100.0), (12.01, rpm, 0.0)]));
+        // warm walls dry at once when the fuel is cut, and what burns badly then is the cut's doing; cold ones feed the engine on
+        let end = if clt < 90.0 { 13.5 } else { r.injections.iter().copied().filter(|t| *t < 13.0).fold(12.0, f64::max) };
+        let flooded = r.misfires.iter().filter(|t| (12.0..end + 0.03).contains(*t)).count();
+        let plate = |t: f64| r.mean(2, t, t + 0.1);
+        println!("{e} {clt} {rpm}: {flooded} misfires; {:.0} Nm, then {:.0}, {:.0}, {:.0} after 0.5, 1.5, 2.5 s", r.mean(3, 11.0, 12.0), r.mean(3, 12.4, 12.6), r.mean(3, 13.4, 13.6), r.mean(3, 14.4, 14.6));
+        if flooded > 0 { return Err(format!("{flooded} misfires")); }
+        if let Some(k) = (4..28).map(|k| 12.0 + k as f64 * 0.1).find(|t| plate(t + 0.1) > plate(*t) + 0.5) { return Err(format!("the plate opens again at {k:.1} s")); }
+        Ok(())
+    });
+}
