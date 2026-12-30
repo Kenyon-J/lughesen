@@ -88,7 +88,7 @@ max together.
 | Holds its speed, -20 to 90 °C | 45 | mean within 30 rpm, spread under 15 %, no misfire after 5 s | mean 5 rpm off |
 | 10 Nm it was not told about, on and off | 18 | dips to no less than 70 % | 75 % warm (Mazda, min), 88 % at 20 °C |
 | Half pedal for half a second, then off | 27 | dips to no less than 65 %, then holds | 80 % warm (LS1, min), 84 % at -20 °C (Mazda) |
-| Throttle position lost | 9 | runs on, plate at its springs | 7.0°, 1900-4060 rpm |
+| Throttle position lost | 9 | runs on, plate at its springs | 7.0°, 1900-4060 rpm; 1100-1980 since the [overrun cut](2026-12-29-overrun-design.md) |
 | Pedal | 3 | torque rises from the first touch, and full pedal is full throttle | pass |
 
 17 faults were put into the firmware and the bench on purpose, one at a time. Every one was caught by at least one test.
@@ -102,14 +102,14 @@ max together.
   a steady idle from 25 s after it.
 * **The first touch of the pedal steps the torque** by up to about 25 Nm (LS1, 2500 rpm), as idle lets its reserve go.
 * **A start flares** to at most 2.6 times the target, warm. Starting torque is one number for all temperatures.
-* **Limp is loud.** With the springs holding the plate, a free engine revs to about 4000 rpm. Cutting fuel above a limp speed belongs
-  to the throttle monitor.
+* **Limp is loud.** With the springs holding the plate, a free engine revs to about 4000 rpm. The overrun cut now holds it below 2000 with the
+  foot off; a limit that does not depend on the pedal belongs to the throttle monitor.
 * **The engine model** has its own weak spots at idle; see the [bench design](../bench/2026-11-28-engine-trigger-design.md), section 12.
 
 ## 7. Not there yet
 
 The throttle monitor and the second pedal and throttle tracks: **no real engine may run on this throttle before them**. Also: loads that
-announce themselves (air conditioning, fans), overrun fuel cut, learned trim kept over a restart, and idle by speed in gear.
+announce themselves (air conditioning, fans), learned trim kept over a restart, and idle by speed in gear.
 
 ## Sources
 

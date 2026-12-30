@@ -157,7 +157,8 @@ Afterwards an independent **monitor** checks the result, and only then is the wa
 | Torque **reserve**: idle, a load about to switch on, catalyst heating | highest | 0 % |
 | Mixture for protection: hot exhaust, knock | richest | no demand |
 | Latest-allowed spark, **per cylinder**: knock | most retarded | the spark table |
-| Depth of cut: rev limit, traction, launch | deepest | none |
+| No fuel at all: overrun | one is enough | fuel |
+| Depth of cut: rev limit, traction, launch (not built yet) | deepest | none |
 | Cylinders shut off by a fault | union | none |
 | Outputs inhibited | union | none |
 

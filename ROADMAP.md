@@ -43,8 +43,8 @@ Steps from the architecture design. Each one leaves every bench test passing.
 | 2. (After 4, no dev board yet) The same on a dev board: spark jitter (target 2 us), longest run times (Angle 20 us; Control 300 us, 500 us with interruptions), flash CRC check of a torn slot | planned |
 | 3. Move the decoder, scheduler, sensors, tables and fuel film into it. The bench's engines now run on the whole structure, with results as before | done on the bench |
 | 4. Idle as the first feature (`docs/firmware/2026-12-29-idle-design.md`) | done on the bench |
-| 4b. Overrun fuel cut | next |
-| 5. Settings schema, tuning link and storage | planned |
+| 4b. Overrun fuel cut (`docs/firmware/2026-12-29-overrun-design.md`) | done on the bench |
+| 5. Settings schema, tuning link and storage | next |
 | 6. Throttle monitor, before any electronic throttle runs on an engine | planned |
 
 ## Tier 0 — optional interim (not part of this firmware)
@@ -67,7 +67,9 @@ Steps from the architecture design. Each one leaves every bench test passing.
 | Dwell by battery voltage | supply measurement, tables | done on the bench |
 | Fuel, ignition and λ target tables, speed-density, with cranking, after-start and warm-up enrichment, and pressure predicted to valve closing (`crates/core`, design in `docs/firmware`) | sensors | done on the bench |
 | Fuel film compensation per cylinder: cold starts from -20 °C, throttle changes (`crates/core`) | the tables above, scheduler | done on the bench |
-| Alpha-N and blended load; extra injections during a fast throttle opening; overrun fuel cut; per-cylinder trims | the tables above | planned |
+| Alpha-N and blended load; extra injections during a fast throttle opening; per-cylinder trims | the tables above | planned |
+| Overrun fuel cut | idle control | done on the bench |
+| Correction for injections too short for the injector's linear range | the tables above, a measured injector | planned |
 | Sensor acquisition: ratiometric to the measured sensor supply, thermistor tables, manifold pressure averaged over a firing interval, range checks with fallbacks, reported as `Note::SensorFault` (`crates/core`) | ADC | done on the bench |
 | ADC sample time per channel per the hardware report; manifold pressure at a fixed crank angle for individual throttles (runner pressure swings ~36 kPa per cycle at part load) | sensor acquisition | planned |
 | Safety gating: watchdog served only when every part reported in, in order; output enable; limp as a lower torque ceiling; fail-safe defaults | watchdog, output-enable chain | planned |

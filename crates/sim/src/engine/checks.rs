@@ -1,5 +1,5 @@
 //! Engine checks: unexpected misfires, sparks outside any compression window, overspeed, stall.
-use super::data::EngineData;
+use super::{Misfire, data::EngineData};
 use crate::{bus::{Bus, Change, SignalId}, observer::{Check, CheckResult, Ctx, Observer}, time::Time};
 
 struct Tally { name: &'static str, count: u64, first: Option<(Time, String)> }
@@ -19,7 +19,7 @@ impl Tally {
 
 pub struct EngineCheck { t: Tally, kind: Kind, sig: SignalId, run: SignalId, running: bool, limit: f64, stalled: bool }
 
-enum Kind { Misfire, Phase, Overspeed, Stall, WeakSpark, Pulse(&'static str), Current }
+enum Kind { Phase, Overspeed, Stall, WeakSpark, Pulse(&'static str), Current }
 
 impl Observer for EngineCheck {
     fn on_change(&mut self, c: &Change, _: &Ctx) {
@@ -31,7 +31,6 @@ impl Observer for EngineCheck {
             return;
         }
         match self.kind {
-            Kind::Misfire if c.value > 0.5 => self.t.hit(c.t, format!("misfire code {}", c.value)),
             Kind::Phase if c.value > 0.5 => self.t.hit(c.t, "spark outside every compression window".into()),
             Kind::WeakSpark if (c.value - 6.0).abs() < 1e-9 => self.t.hit(c.t, "spark energy below the minimum".into()),
             Kind::Pulse(what) if c.value > 0.5 => self.t.hit(c.t, what.into()),
@@ -52,6 +51,36 @@ impl Observer for EngineCheck {
 
 impl Check for EngineCheck {
     fn result(&self) -> CheckResult { self.t.result() }
+}
+
+/// Cylinders that did not burn their fuel, but for the last vapour off the port walls while the firmware keeps the fuel off.
+struct MisfireCheck { t: Tally, sig: SignalId, cut: Cut }
+
+impl Observer for MisfireCheck {
+    fn on_note(&mut self, _: Time, n: &lughesen_hal::Note, _: &Ctx) {
+        if let lughesen_hal::Note::FuelOff { off } = n { self.cut.fuel(*off); }
+    }
+    fn on_change(&mut self, c: &Change, _: &Ctx) {
+        if c.id == self.sig && c.value > 0.5 && !self.cut.excuses(c.value) { self.t.hit(c.t, format!("misfire code {}", c.value)); }
+    }
+}
+
+impl Check for MisfireCheck {
+    fn result(&self) -> CheckResult { self.t.result() }
+}
+
+/// A fuel cut, and what of a misfire it explains: a charge too lean to burn. When the fuel returns, every cylinder may have
+/// one such charge that was drawn in before its first injection.
+struct Cut { off: bool, cylinders: usize, left: usize }
+
+impl Cut {
+    fn new(cylinders: usize) -> Cut { Cut { off: false, cylinders, left: 0 } }
+    fn fuel(&mut self, off: bool) { (self.off, self.left) = (off, self.cylinders); }
+    fn excuses(&mut self, code: f64) -> bool {
+        if code != Misfire::Lean.code() || (!self.off && self.left == 0) { return false; }
+        if !self.off { self.left -= 1; }
+        true
+    }
 }
 
 /// Throttle checks: limp return after the bridge is cut, tracking against the target, motor current, ITB bank balance.
@@ -160,7 +189,7 @@ pub fn engine_checks(d: &EngineData, board: &crate::boardfile::Board, bus: &mut 
     };
     let (mis, ph, rpm) = (bus.signal("engine.misfire"), bus.signal("engine.spark_phase"), bus.signal("engine.rpm"));
     let mut v = vec![
-        mk("misfire", Kind::Misfire, mis, 0.0),
+        Box::new(MisfireCheck { t: Tally { name: "misfire", count: 0, first: None }, sig: mis, cut: Cut::new(d.geometry.cylinders) }),
         mk("spark_phase", Kind::Phase, ph, 0.0),
         mk("overspeed", Kind::Overspeed, rpm, d.geometry.max_rpm * 1.05),
         mk("stall", Kind::Stall, rpm, 0.0),
@@ -175,4 +204,21 @@ pub fn engine_checks(d: &EngineData, board: &crate::boardfile::Board, bus: &mut 
         }
     }
     v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fuel_cut_explains_lean_charges_and_one_more_a_cylinder_but_nothing_else() {
+        let (lean, rich) = (Misfire::Lean.code(), Misfire::Rich.code());
+        let mut c = Cut::new(4);
+        assert!(!c.excuses(lean));
+        c.fuel(true);
+        assert!((0..100).all(|_| c.excuses(lean)) && !c.excuses(rich));
+        c.fuel(false);
+        assert!(!c.excuses(rich));
+        assert_eq!((0..100).filter(|_| c.excuses(lean)).count(), 4);
+    }
 }

@@ -212,7 +212,8 @@ fn idling_without_a_sensor_supply_or_manifold_sensor() {
         let r = run_idling(e, "duration = \"8s\"", "", &format!("[[sensor_fault]]\nnet = \"{net}\"\nkind = \"{kind}\"\nat = \"4s\"\n"));
         // The bench idles at about 20 kPa, so a grounded sensor is told from vacuum only once the speed has dropped: a few
         // lean cycles.
-        let n = r.misfires(3.5).len();
+        // by the check, which knows a fuel cut: without its throttle position the engine is held back by one
+        let n = r.s.checks.iter().find(|c| c.name == "misfire").map_or(0, |c| c.violations);
         println!("{e} {kind}: {n} misfires, {:.0} rpm after", r.mean_rpm(6.0));
         sound(&r).and_then(|_| if n <= 4 && r.mean_rpm(6.0) > 500.0 { Ok(()) } else { Err(format!("{n} misfires, {:.0} rpm", r.mean_rpm(6.0))) })
             .err().map(|m| format!("{e} {kind}: {m}"))

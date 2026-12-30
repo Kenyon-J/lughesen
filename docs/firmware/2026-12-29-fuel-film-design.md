@@ -44,5 +44,8 @@ BOB, LS1, BP4W on the generic board. "Corners": every part and the film at min o
   *2026-12-29:* [idle control](2026-12-29-idle-design.md) now gives it. The table above is from before it, on a held throttle; with it
   the engines take at most 12 misfires from -20 °C (LS1).
 * **Closing the throttle at 5800 rpm** leaves too much fuel for up to a second (11–96 rich misfires on two of three engines at typ).
-  Overrun fuel cut is the usual answer.
+  Overrun fuel cut is the usual answer. *2026-12-29:* [it is there now](2026-12-29-overrun-design.md), for engines with a pedal sensor. It does not prevent the
+  first of them: it waits 0.3 s, and the walls flood the charge even with nothing injected.
+* **Half-warm walls unlike the tune** (50-65 °C, every film figure at its edge) can stall an engine that is revved and let go. See the
+  [overrun design](2026-12-29-overrun-design.md#4-limits).
 * After the start flare some pulses are below the injector's linear range (`injector_small_pulse`).

@@ -42,7 +42,7 @@ fn hold(c: &mut Controller, r: Readings, ms: u32) -> Held {
         inj_ms: d.inj_ms, advance_deg: d.advance_deg, dwell_ms: d.dwell_ms }
 }
 
-fn plan(c: &Controller, i: usize) -> Plan { c.plan(i, 20.0, 1_000_000) }
+fn plan(c: &Controller, i: usize) -> Plan { c.plan(i, 20.0, true, 1_000_000) }
 
 fn close(a: f32, b: f32) { assert!((a / b - 1.0).abs() < 1e-3, "{a} against {b}"); }
 
@@ -59,7 +59,7 @@ fn speed_density_by_hand() {
     close(d.inj_ms, air / 14.7 / 4.0 + 0.55);
     let p = plan(&c, 0);
     assert_eq!((p.advance_deg, p.dwell_ticks, p.inj_end_btdc_deg), (20.0, 1800, 400.0));
-    let none = c.plan(0, f32::NAN, 1_000_000);
+    let none = c.plan(0, f32::NAN, true, 1_000_000);
     assert_eq!((none.dwell_ticks, none.inj_ticks), (0, 0), "neither spark nor fuel");
     assert!(p.inj_ticks.abs_diff((d.inj_ms * 1000.0) as u32) <= 1);
 }
@@ -242,4 +242,14 @@ fn the_trend_of_the_speed_is_known_but_a_start_is_no_trend() {
     assert_eq!(c.facts.rpm_per_s, 0.0);
     for ms in 0..500 { hold(&mut c, Readings { rpm: 2800.0 - 2.0 * ms as f32, ..warm() }, 1); }
     close(c.facts.rpm_per_s, -2000.0);
+}
+
+/// What is on the port walls still comes in and must burn.
+#[test]
+fn without_fuel_the_sparks_go_on() {
+    let mut c = Controller::new(cal()).unwrap();
+    hold(&mut c, warm(), 100);
+    let (with, without) = (plan(&c, 0), c.plan(0, 20.0, false, 1_000_000));
+    assert!(with.inj_ticks > 0 && with.fuel_mg.is_some());
+    assert_eq!(without, Plan { inj_ticks: 0, fuel_mg: None, ..with });
 }

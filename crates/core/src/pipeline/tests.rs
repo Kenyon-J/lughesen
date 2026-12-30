@@ -27,3 +27,18 @@ fn limits_hold_whatever_was_decided() {
     assert_eq!(spark(8.0, Cranking, 0.0), 8.0);
     assert!(spark(f32::NAN, Running, 20.0).is_nan(), "left for the plan to refuse");
 }
+
+/// Without a pedal the foot always seems to be off, and the fuel would go in the middle of a drive.
+#[test]
+fn a_cable_throttle_gets_no_overrun_cut() {
+    use crate::{features::overrun, table::Curve, wires::Wires};
+    let x = core::array::from_fn(|i| i as f32 * 10.0);
+    let overrun = Some(overrun::Settings { back_rpm: Curve { x, y: [1500.0; 8] }, margin_rpm: 300.0, delay_s: 0.3, after_start_s: 5.0 });
+    let build = |features| {
+        let mut wires = Wires::default();
+        Pipeline::new(PipelineConfig { sensors: crate::sensors::tests::cfg(), calibration: crate::control::tests::cal(), features, throttle: None, kick_every: 5 },
+            wires.split().control).err()
+    };
+    assert_eq!(build(features::Settings::default()), None);
+    assert_eq!(build(features::Settings { overrun, ..Default::default() }), Some("overrun fuel cut without a pedal"));
+}

@@ -40,6 +40,8 @@ pub struct Pipeline<'a> {
 impl<'a> Pipeline<'a> {
     /// An error names what is wrong with the calibration.
     pub fn new(cfg: PipelineConfig, (position, plan): (PositionOut<'a>, PlanIn<'a>)) -> Result<Self, &'static str> {
+        // a throttle on a cable has no pedal sensor, so the foot would always seem to be off
+        if cfg.throttle.is_none() && cfg.features.overrun.is_some() { return Err("overrun fuel cut without a pedal"); }
         let throttle = cfg.throttle.map(|cal| Ok::<_, &'static str>((Throttle::new(cal)?, Bridge::find().ok_or("a board without a throttle motor")?))).transpose()?;
         Ok(Pipeline { position, plan, sensors: Sensors::new(cfg.sensors), engine: Controller::new(cfg.calibration)?, features: Features::new(&cfg.features)?,
             throttle, facts: Facts::default(), decision: Decision::default(), spark_btdc: 0.0, injections: [0; MAX_CYLINDERS], angle_runs: 0,
@@ -63,11 +65,14 @@ impl<'a> Pipeline<'a> {
         let requests = self.features.ask(&self.facts, &self.decision);
         flow.pass(Stage::Ask);
         self.engine.propose();
+        let had_fuel = self.decision.no_fuel_by.is_none();
         self.decision = decide(&self.engine.offer(), requests);
+        let off = self.decision.no_fuel_by.is_some();
+        if off == had_fuel { hal.note(Note::FuelOff { off }); }
         flow.pass(Stage::Decide);
         self.spark_btdc = limit(&self.decision, &self.facts, self.spark_btdc);
         flow.pass(Stage::Limit);
-        self.plan.write(core::array::from_fn(|i| self.engine.plan(i, self.spark_btdc, hal.tick_hz())));
+        self.plan.write(core::array::from_fn(|i| self.engine.plan(i, self.spark_btdc, self.decision.no_fuel_by.is_none(), hal.tick_hz())));
         self.move_throttle(hal);
         flow.pass(Stage::Act);
 

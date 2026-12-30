@@ -60,3 +60,15 @@ fn a_reserve_is_air_held_back_by_a_late_spark() {
     assert!((decided([needs(0, 5.0, 4.0)]).spark_btdc - -10.0).abs() < 0.01, "as late as the curve goes");
     assert_eq!(decided([needs(0, 5.0, 0.0)]).spark_btdc, 20.0, "no reserve: the air sets the torque");
 }
+
+#[test]
+fn one_feature_is_enough_to_shut_the_fuel_off() {
+    let no_fuel = |id| (Id(id), Request { no_fuel: true, ..Request::NOTHING });
+    let [a, b, c] = [needs(0, 30.0, 2.0), no_fuel(2), no_fuel(1)];
+    for order in [[a, b, c], [c, b, a], [b, a, c]] {
+        let d = decided(order);
+        assert_eq!(d.no_fuel_by, Some(Id(1)));
+        assert_eq!((d.torque_pct, d.air_pct), (30.0, 32.0), "air and spark stay ready for its return");
+    }
+    assert_eq!(decided([a]).no_fuel_by, None);
+}

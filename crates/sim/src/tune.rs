@@ -10,7 +10,7 @@ use crate::{
 };
 use anyhow::{bail, Context};
 use lughesen_core::{
-    features::{Settings, driver, idle}, throttle::ThrottleCal,
+    features::{Settings, driver, idle, overrun}, throttle::ThrottleCal,
     film::FilmCal,
     control::{Calibration, FuelPressure, Injector as InjectorCal, LoadSource},
     sensors::{FrontEnd, SensorConfig, SensorsConfig, SupplyConfig, Transfer, NTC_POINTS},
@@ -85,7 +85,10 @@ impl Tune {
         let cal = calibration(d, &injector, &coil, e.fuel_system, e.rail_bar, e.fuel_film, plate.is_some());
         if let Some(p) = cal.problem() { bail!("base tune: {p}"); }
         let mut features = Settings { cranking_spark: Some(Default::default()), ..Settings::default() };
-        if plate.is_some() { (features.driver, features.idle) = (Some(pedal()), Some(idle(d))); }
+        if plate.is_some() {
+            let idle = idle(d);
+            (features.driver, features.overrun, features.idle) = (Some(pedal()), Some(overrun(&idle)), Some(idle));
+        }
         Ok(Tune { cal, sensors: sensors(cfg, base, &board, d)?, features, throttle: plate.map(|t| position(&t, d)) })
     }
 }
@@ -198,6 +201,14 @@ fn idle(d: &EngineData) -> idle::Settings {
     let p = 6.0 / agility;
     idle::Settings { target_rpm: curve(target), torque_pct: curve(torque), start_pct: 10.0, start_s: 1.5, reserve_pct: (LOAD_NM / nm) as f32,
         p: p as f32, i: (2.2 * p) as f32, most_trim_pct: 8.0, learn_within_rpm: 300.0, lead_s: (0.7 * fill_s) as f32 }
+}
+
+/// Estimates. A cold engine keeps its fuel: its port walls take many seconds to dry and to wet again.
+fn overrun(idle: &idle::Settings) -> overrun::Settings {
+    const NEVER: f32 = 20_000.0;
+    let target = idle.target_rpm;
+    let back = |i: usize| if target.x[i] < 20.0 { NEVER } else { target.y[i] + 500.0 };
+    overrun::Settings { back_rpm: Curve { x: target.x, y: from_fn(back) }, margin_rpm: 300.0, delay_s: 0.3, after_start_s: 5.0 }
 }
 
 fn position(t: &ThrottleSpec, d: &EngineData) -> ThrottleCal {

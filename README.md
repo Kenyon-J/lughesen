@@ -43,9 +43,9 @@ cargo run --release -p lughesen-sim -- crates/sim/examples/bob_idle.toml --out s
 ```
 
 That is the run in the picture. The bench prints a verdict from 23 checks and writes every firing, injection and engine speed
-to `sim-out` as CSV. One check, `injector_small_pulse`, reports a failure for now: with the pedal released and the engine still
-spinning fast, some injections are too short to be metered well. Shutting the fuel off at that point is the
-[next feature](ROADMAP.md).
+to `sim-out` as CSV. One check, `injector_small_pulse`, reports a failure for now: just after the
+start and just above idle, some injections are too short to be metered well. They need a correction for short pulses, which is
+[still to come](docs/firmware/2026-12-29-overrun-design.md#3-results).
 
 `cargo test --release` runs all the tests. [The bench guide](docs/bench/README.md) covers the other examples, engines, sensor
 faults and tolerance sweeps.
@@ -69,10 +69,10 @@ All on the virtual bench, with a Ford 2.9 V6, a GM LS1 V8 and a Mazda BP-4W four
 | Starting from −20 to 100 °C, typical parts | all run; no misfires at 50 °C and above, at most 12 at −20 °C |
 
 **Working:** crank and cam decoding, spark and injection timing, sensors with fallbacks when one fails, fuel, spark and dwell
-tables, compensation for fuel that sticks to the port walls, [idle control](docs/firmware/2026-12-29-idle-design.md), and an
-electronic throttle.
+tables, compensation for fuel that sticks to the port walls, [idle control](docs/firmware/2026-12-29-idle-design.md),
+[fuel shut off when coasting](docs/firmware/2026-12-29-overrun-design.md), and an electronic throttle.
 
-**Next:** overrun fuel cut, saved settings and a tuning link, the electronic throttle's safety monitor, and running on the
+**Next:** saved settings and a tuning link, the electronic throttle's safety monitor, and running on the
 microcontroller itself.
 
 **Later:** closed-loop fuel control, knock response, launch and traction control, and more. The [roadmap](ROADMAP.md) has the

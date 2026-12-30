@@ -76,8 +76,9 @@ BOB, LS1, BP4W with 36-1 wheels, generic board, parts and board at min / typ / m
 
 ## 7. Not done
 
-Closed-loop λ, idle control, overrun fuel cut, extra injections during a fast opening (the remaining lean spike), alpha-N on
+Closed-loop λ, extra injections during a fast opening (the remaining lean spike), alpha-N on
 individual throttles (the core supports it, the bench tune does not), prime pulse, per-cylinder trims, limp modes and rev limit.
+([Idle control](2026-12-29-idle-design.md) and [overrun fuel cut](2026-12-29-overrun-design.md) have been added since.)
 
 ## 8. What the bench cannot show yet
 

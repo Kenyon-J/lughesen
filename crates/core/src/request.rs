@@ -14,10 +14,12 @@ pub struct Request {
     pub reserve_pct: f32,
     /// Fire no earlier than this, degrees before TDC.
     pub latest_spark_btdc: f32,
+    /// No fuel at all. It beats every torque, so ask only when no torque is wanted.
+    pub no_fuel: bool,
 }
 
 impl Request {
-    pub const NOTHING: Request = Request { wanted_pct: 0.0, at_least_pct: 0.0, reserve_pct: 0.0, latest_spark_btdc: f32::INFINITY };
+    pub const NOTHING: Request = Request { wanted_pct: 0.0, at_least_pct: 0.0, reserve_pct: 0.0, latest_spark_btdc: f32::INFINITY, no_fuel: false };
 }
 
 /// A feature, by its place in the list of features.
@@ -47,23 +49,27 @@ pub struct Decision {
     pub torque_by: Option<Id>,
     /// Whose latest spark was used; none when the spark is the table's, or serves the torque.
     pub spark_by: Option<Id>,
+    /// Who shut the fuel off; none when there is fuel.
+    pub no_fuel_by: Option<Id>,
 }
 
 /// The highest torque and the most retarded spark win. The requests may come in any order: a tie goes to the feature
 /// listed first, and a request that is not a number asks for nothing.
 pub fn decide(offer: &Offer, requests: impl IntoIterator<Item = (Id, Request)>) -> Decision {
     let (mut wanted, mut at_least, mut latest, mut reserve) = (Bid::none(0.0), Bid::none(0.0), Bid::none(f32::INFINITY), 0.0f32);
+    let mut no_fuel_by = None;
     for (id, r) in requests {
         wanted.take(id, r.wanted_pct, r.wanted_pct > wanted.value);
         at_least.take(id, r.at_least_pct, r.at_least_pct > at_least.value);
         latest.take(id, r.latest_spark_btdc, r.latest_spark_btdc < latest.value);
         reserve = reserve.max(r.reserve_pct);
+        if r.no_fuel && no_fuel_by.is_none_or(|by| id < by) { no_fuel_by = Some(id); }
     }
     let torque = if wanted.value > at_least.value { wanted } else { at_least };
     let spark = spark_for(offer, torque.value, reserve);
     let limited = latest.value < spark;
     Decision { torque_pct: torque.value, at_least_pct: at_least.value, air_pct: torque.value + reserve,
-        spark_btdc: if limited { latest.value } else { spark }, torque_by: torque.by, spark_by: latest.by.filter(|_| limited) }
+        spark_btdc: if limited { latest.value } else { spark }, torque_by: torque.by, spark_by: latest.by.filter(|_| limited), no_fuel_by }
 }
 
 /// The spark that gives the torque from the air there is. Only with a reserve: otherwise the air alone sets the torque, and

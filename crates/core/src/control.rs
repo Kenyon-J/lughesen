@@ -302,11 +302,11 @@ impl Controller {
 
     /// The present demand for the scheduler, for cylinder `i`, with the spark that was decided. Without a usable spark there
     /// is no fuel either: it would leave unburned.
-    pub fn plan(&self, i: usize, spark_btdc: f32, tick_hz: u32) -> Plan {
+    pub fn plan(&self, i: usize, spark_btdc: f32, fuel: bool, tick_hz: u32) -> Plan {
         if !spark_btdc.is_finite() { return Plan { inj_end_btdc_deg: self.cal.inj_end_btdc_deg, ..Plan::default() }; }
         let ticks = |ms: f32| (ms * 1e-3 * tick_hz as f32 + 0.5) as u32;
         let d = &self.now;
-        let (inj_ms, mg) = if d.fuel_mg > 0.0 { self.injection(i) } else { (0.0, 0.0) };
+        let (inj_ms, mg) = if fuel && d.fuel_mg > 0.0 { self.injection(i) } else { (0.0, 0.0) };
         Plan { advance_deg: spark_btdc, dwell_ticks: ticks(d.dwell_ms), inj_end_btdc_deg: self.cal.inj_end_btdc_deg,
             inj_ticks: ticks(inj_ms), fuel_mg: (mg > 0.0).then_some(mg) }
     }

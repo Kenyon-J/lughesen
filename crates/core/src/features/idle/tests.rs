@@ -104,3 +104,11 @@ fn acts_on_the_speed_the_engine_is_heading_for() {
     close(heading(-500.0), 20.0);
     assert!(heading(500.0) < heading(0.0) && heading(0.0) < heading(-500.0));
 }
+
+/// An engine without fuel slows down however well its idle is set.
+#[test]
+fn learns_nothing_while_the_fuel_is_off() {
+    let mut i = idle();
+    hold_while(&mut i, at(900.0), &Decision { no_fuel_by: Some(crate::request::Id(0)), ..Decision::default() }, 5000);
+    assert_eq!(i.trim_pct, 0.0);
+}

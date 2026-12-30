@@ -62,8 +62,8 @@ impl Feature for Idle {
         let least = facts.wet_pct.clamp((LEAST_CHARGE * steady).max(0.0), (MOST_WET * steady).max(0.0));
         if facts.state != EngineState::Running || !facts.foot_off { return Request { at_least_pct: expected.max(least), ..Request::NOTHING }; }
 
-        // while the driver's request still wins, the speed says nothing about ours
-        let in_charge = last.torque_pct <= last.at_least_pct;
+        // while the driver's request still wins, or there is no fuel, the speed says nothing about ours
+        let in_charge = last.torque_pct <= last.at_least_pct && last.no_fuel_by.is_none();
         if in_charge && starting <= 0.0 && (ahead - rpm).abs() < STEADY_RPM && (target - rpm).abs() < s.learn_within_rpm {
             self.trim_pct = (self.trim_pct + s.i * (target - rpm) * 1e-3).clamp(-s.most_trim_pct, s.most_trim_pct);
         }
