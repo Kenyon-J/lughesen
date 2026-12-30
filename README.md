@@ -70,10 +70,10 @@ All on the virtual bench, with a Ford 2.9 V6, a GM LS1 V8 and a Mazda BP-4W four
 
 **Working:** crank and cam decoding, spark and injection timing, sensors with fallbacks when one fails, fuel, spark and dwell
 tables, compensation for fuel that sticks to the port walls, [idle control](docs/firmware/2026-12-29-idle-design.md),
-[fuel shut off when coasting](docs/firmware/2026-12-29-overrun-design.md), injectors whose short pulses flow more than their share, [enough air to burn what comes off wet walls](docs/firmware/2026-12-30-injector-design.md),
+[fuel shut off when coasting](docs/firmware/2026-12-29-overrun-design.md) and brought back a cylinder at a time, injectors whose short pulses flow more than their share, [enough air to burn what comes off wet walls](docs/firmware/2026-12-30-injector-design.md),
 and an electronic throttle.
 
-**Next:** a smoother return of the fuel after coasting, hot restarts, saved settings and a
+**Next:** hot restarts, saved settings and a
 tuning link, the electronic throttle's safety monitor, and running on the microcontroller itself.
 
 **Later:** closed-loop fuel control, knock response, launch and traction control, and more. The [roadmap](ROADMAP.md) has the

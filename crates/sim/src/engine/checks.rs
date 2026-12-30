@@ -54,14 +54,15 @@ impl Check for EngineCheck {
 }
 
 /// Cylinders that did not burn their fuel, but for the last vapour off the port walls while the firmware keeps the fuel off.
-struct MisfireCheck { t: Tally, sig: SignalId, cut: Cut }
+struct MisfireCheck { t: Tally, by_position: Vec<SignalId>, cut: Cut }
 
 impl Observer for MisfireCheck {
     fn on_note(&mut self, _: Time, n: &lughesen_hal::Note, _: &Ctx) {
-        if let lughesen_hal::Note::FuelOff { off } = n { self.cut.fuel(*off); }
+        if let lughesen_hal::Note::FuelOff { cylinders } = n { self.cut.fuel(*cylinders); }
     }
     fn on_change(&mut self, c: &Change, _: &Ctx) {
-        if c.id == self.sig && c.value > 0.5 && !self.cut.excuses(c.value) { self.t.hit(c.t, format!("misfire code {}", c.value)); }
+        let Some(k) = self.by_position.iter().position(|s| *s == c.id) else { return };
+        if c.value > 0.5 && !self.cut.excuses(k, c.value) { self.t.hit(c.t, format!("misfire code {}", c.value)); }
     }
 }
 
@@ -69,18 +70,48 @@ impl Check for MisfireCheck {
     fn result(&self) -> CheckResult { self.t.result() }
 }
 
-/// A fuel cut, and what of a misfire it explains: a charge too lean to burn. When the fuel returns, every cylinder may have
-/// one such charge that was drawn in before its first injection.
-struct Cut { off: bool, cylinders: usize, left: usize }
+/// A fuel cut, and what of a misfire it explains: a charge too lean to burn. When its fuel returns, a cylinder may have
+/// one such charge that was drawn in before its first injection. A bit for each place in the firing order.
+#[derive(Default)]
+struct Cut { off: u8, one_more: u8 }
 
 impl Cut {
-    fn new(cylinders: usize) -> Cut { Cut { off: false, cylinders, left: 0 } }
-    fn fuel(&mut self, off: bool) { (self.off, self.left) = (off, self.cylinders); }
-    fn excuses(&mut self, code: f64) -> bool {
-        if code != Misfire::Lean.code() || (!self.off && self.left == 0) { return false; }
-        if !self.off { self.left -= 1; }
+    fn fuel(&mut self, off: u8) { (self.off, self.one_more) = (off, self.one_more | self.off); }
+    fn excuses(&mut self, position: usize, code: f64) -> bool {
+        let bit = 1 << position;
+        if code != Misfire::Lean.code() || (self.off | self.one_more) & bit == 0 { return false; }
+        if self.off & bit == 0 { self.one_more &= !bit; }
         true
     }
+}
+
+/// Injections into cylinders that the firmware says it keeps without fuel. That claim excuses misfires, so it has to be true.
+struct FuelCutCheck { t: Tally, injectors: Vec<SignalId>, off: SaidOff }
+
+impl Observer for FuelCutCheck {
+    fn on_note(&mut self, t: Time, n: &lughesen_hal::Note, _: &Ctx) {
+        if let lughesen_hal::Note::FuelOff { cylinders } = n { self.off.fuel(*cylinders, t); }
+    }
+    fn on_change(&mut self, c: &Change, _: &Ctx) {
+        let Some(k) = self.injectors.iter().position(|s| *s == c.id) else { return };
+        if c.value > 0.5 && self.off.belied(k, c.t) { self.t.hit(c.t, format!("fuel for firing position {k}, which was to have none")); }
+    }
+}
+
+impl Check for FuelCutCheck {
+    fn result(&self) -> CheckResult { self.t.result() }
+}
+
+/// Since when each firing position is said to have no fuel.
+#[derive(Default)]
+struct SaidOff([Option<Time>; 8]);
+
+impl SaidOff {
+    fn fuel(&mut self, off: u8, t: Time) {
+        for (k, since) in self.0.iter_mut().enumerate() { *since = if off >> k & 1 == 0 { None } else { since.or(Some(t)) }; }
+    }
+    /// An injection now belies it, unless it can have been on its way: one engine cycle takes 0.12 s at 1000 rpm.
+    fn belied(&self, position: usize, t: Time) -> bool { self.0[position].is_some_and(|since| t - since > Time::ms(200)) }
 }
 
 /// Throttle checks: limp return after the bridge is cut, tracking against the target, motor current, ITB bank balance.
@@ -188,8 +219,11 @@ pub fn engine_checks(d: &EngineData, board: &crate::boardfile::Board, bus: &mut 
         Box::new(EngineCheck { t: Tally { name, count: 0, first: None }, kind, sig, run, running: false, limit, stalled: false })
     };
     let (mis, ph, rpm) = (bus.signal("engine.misfire"), bus.signal("engine.spark_phase"), bus.signal("engine.rpm"));
-    let mut v = vec![
-        Box::new(MisfireCheck { t: Tally { name: "misfire", count: 0, first: None }, sig: mis, cut: Cut::new(d.geometry.cylinders) }),
+    let mut v: Vec<Box<dyn Check>> = vec![
+        Box::new(MisfireCheck { t: Tally { name: "misfire", count: 0, first: None }, cut: Cut::default(),
+            by_position: d.geometry.firing_order.iter().map(|n| bus.signal(&format!("engine.misfire.cyl{n}"))).collect() }),
+        Box::new(FuelCutCheck { t: Tally { name: "fuel_cut", count: 0, first: None }, off: SaidOff::default(),
+            injectors: (1..=d.geometry.cylinders).map(|k| bus.signal(&format!("drv.INJ{k}_CMD"))).collect() }),
         mk("spark_phase", Kind::Phase, ph, 0.0),
         mk("overspeed", Kind::Overspeed, rpm, d.geometry.max_rpm * 1.05),
         mk("stall", Kind::Stall, rpm, 0.0),
@@ -211,14 +245,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_fuel_cut_explains_lean_charges_and_one_more_a_cylinder_but_nothing_else() {
+    fn a_fuel_cut_explains_lean_charges_of_its_own_cylinders_and_one_more_each_but_nothing_else() {
         let (lean, rich) = (Misfire::Lean.code(), Misfire::Rich.code());
-        let mut c = Cut::new(4);
-        assert!(!c.excuses(lean));
-        c.fuel(true);
-        assert!((0..100).all(|_| c.excuses(lean)) && !c.excuses(rich));
-        c.fuel(false);
-        assert!(!c.excuses(rich));
-        assert_eq!((0..100).filter(|_| c.excuses(lean)).count(), 4);
+        let mut c = Cut::default();
+        assert!(!c.excuses(0, lean));
+        c.fuel(0b0101);
+        assert!((0..100).all(|_| c.excuses(0, lean) && c.excuses(2, lean)));
+        assert!(!c.excuses(1, lean), "it had its fuel");
+        assert!(!c.excuses(0, rich));
+        c.fuel(0b0001);
+        assert!(!c.excuses(2, rich));
+        assert_eq!((0..100).filter(|_| c.excuses(2, lean)).count(), 1);
+        assert!(c.excuses(0, lean), "still off");
+        c.fuel(0);
+        assert_eq!((0..100).filter(|_| c.excuses(0, lean)).count(), 1);
+    }
+
+    #[test]
+    fn a_cylinder_said_to_have_no_fuel_must_get_none() {
+        let mut c = SaidOff::default();
+        assert!(!c.belied(0, Time::ms(5)));
+        c.fuel(0b01, Time::ms(10));
+        assert!(!c.belied(0, Time::ms(100)), "already on its way");
+        assert!(!c.belied(1, Time::ms(900)));
+        c.fuel(0b11, Time::ms(900));
+        assert!(c.belied(0, Time::ms(901)), "off since 10 ms");
+        assert!(!c.belied(1, Time::ms(901)));
+        c.fuel(0, Time::ms(950));
+        assert!(!c.belied(0, Time::ms(2000)));
     }
 }

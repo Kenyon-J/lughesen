@@ -110,7 +110,7 @@ Ford 2.9 BOB, GM LS1, Mazda BP-4W. 401 tests pass.
 | Throttle snapped shut from full pedal, typical parts, 0 °C (4500 rpm) and 20 °C (both speeds): rich misfires per run | 132-289 | 0 |
 | The same at 90 °C | 0 | 0 |
 | Idle on Ford's M39 and LU60, −20, 20 and 90 °C, typical parts | - | within 1 rpm; λ 0.997-1.007 warm |
-| Free revs on port walls inside the assumed range, 108: went wrong / stalled | 2 / 0 | 2 / 0 |
+| Free revs on port walls inside the assumed range, 108, one moment each ([others do stall](2026-12-29-overrun-design.md#5-limits)): went wrong / stalled | 2 / 0 | 2 / 0 |
 | The same on walls outside it, 36 | 13 / 7 | 13 / 7 |
 
 **What did not pass, on purpose tried harder than the tests ask:**

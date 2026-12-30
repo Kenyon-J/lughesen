@@ -101,7 +101,7 @@ fn a_moment_far_above_the_target_teaches_nothing() {
         hold_while(&mut i, at(1400.0), &by_air, 2000);
         hold_while(&mut i, Facts { foot_off: false, ..at(1400.0) }, &by_air, 100);
         hold_while(&mut i, at(1400.0), &by_air, 2000);
-        hold_while(&mut i, at(1400.0), &Decision { no_fuel_by: Some(crate::request::Id(0)), ..by_air }, 100);
+        hold_while(&mut i, at(1400.0), &Decision { cut_by: Some(crate::request::Id(0)), ..by_air }, 100);
     }
     hold(&mut i, at(1400.0), 60_000);
     close(i.trim_pct, 0.0);
@@ -128,6 +128,6 @@ fn acts_on_the_speed_the_engine_is_heading_for() {
 #[test]
 fn learns_nothing_while_the_fuel_is_off() {
     let mut i = idle();
-    hold_while(&mut i, at(900.0), &Decision { no_fuel_by: Some(crate::request::Id(0)), ..Decision::default() }, 5000);
+    hold_while(&mut i, at(900.0), &Decision { cut_by: Some(crate::request::Id(0)), ..Decision::default() }, 5000);
     assert_eq!(i.trim_pct, 0.0);
 }

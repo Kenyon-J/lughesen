@@ -3,7 +3,7 @@
 use lughesen_core::table::Curve;
 use lughesen_sim::{boardfile::Board, config::RunConfig, model::PlantInfo, runner::{RunSummary, run_one}, stub_fw::{StubConfig, StubFirmware}};
 use rayon::prelude::*;
-use std::{cell::Cell, path::Path, sync::atomic::{AtomicUsize, Ordering}};
+use std::{cell::{Cell, RefCell}, path::Path, sync::atomic::{AtomicUsize, Ordering}};
 
 pub const ENGINES: [&str; 3] = ["ford_bob", "gm_ls1", "mazda_bp4w"];
 pub const CORNERS: [&str; 3] = ["min", "typ", "max"];
@@ -16,8 +16,21 @@ pub struct Run {
     /// Time and lambda of every cycle that had fuel, from the walls or the injector.
     pub lambda: Vec<[f64; 2]>,
     pub injections: Vec<f64>,
+    /// The same for each firing position.
+    pub injections_of: Vec<Vec<f64>>,
+    pub charges: Vec<Charge>,
     /// Idle speed for this coolant.
     pub target: f64,
+}
+
+/// What became of one cylinder's charge.
+pub struct Charge {
+    pub t: f64,
+    /// Firing position.
+    pub position: usize,
+    pub lambda: f64,
+    /// Empty when it burned.
+    pub misfire: String,
 }
 
 impl Run {
@@ -26,6 +39,10 @@ impl Run {
         let (n, sum) = self.between(t0, t1).fold((0, 0.0), |(n, s), x| (n + 1, s + x[col]));
         sum / n as f64
     }
+    /// When each firing position gets its first fuel after this moment.
+    pub fn fuel_returns(&self, after: f64) -> Vec<f64> { self.injections_of.iter().filter_map(|t| t.iter().copied().find(|t| *t > after)).collect() }
+    /// Charges too rich to burn over the stretch.
+    pub fn flooded(&self, t0: f64, t1: f64) -> usize { self.charges.iter().filter(|c| c.t >= t0 && c.t < t1 && c.misfire == "rich").count() }
     /// Injections over the stretch.
     pub fn injected(&self, t0: f64, t1: f64) -> usize { self.injections.iter().filter(|t| **t >= t0 && **t < t1).count() }
     pub fn lowest(&self, t0: f64, t1: f64) -> f64 { self.between(t0, t1).map(|x| x[1]).fold(f64::MAX, f64::min) }
@@ -38,7 +55,7 @@ impl Run {
         if (m - self.target).abs() < 30.0 && (hi - lo) / m < 0.15 { Ok(()) } else { Err(format!("{lo:.0} to {hi:.0} rpm, mean {m:.0}, for {:.0}", self.target)) }
     }
     pub fn sound(&self) -> Result<(), String> {
-        for n in ["stall", "spark_phase", "coil_overdwell", "weak_spark", "crank_position", "scheduling", "sensor_false_fault", "bridge_current", "dbw_tracking"] {
+        for n in ["stall", "fuel_cut", "spark_phase", "coil_overdwell", "weak_spark", "crank_position", "scheduling", "sensor_false_fault", "bridge_current", "dbw_tracking"] {
             if let Some(c) = self.s.checks.iter().find(|c| c.name == n && !c.passed) { return Err(format!("{n} x{} {:?}", c.violations, c.detail)); }
         }
         Ok(())
@@ -92,8 +109,10 @@ expect_running = true
     let base = Path::new(env!("CARGO_MANIFEST_DIR"));
     let out = std::env::temp_dir().join(format!("lughesen-idle-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
     let target = Cell::new(0.0);
+    let order = RefCell::new(vec![]);
     let s = run_one(&c, base, &out, &|b: &Board, p: &PlantInfo| {
         let speeds: Curve<8> = p.tune.as_ref().unwrap().features.idle.expect("idle control in the base tune").target_rpm;
+        order.replace(p.firing_order.clone());
         target.set(speeds.at(clt as f32) as f64);
         StubFirmware::new({ let mut sc = StubConfig::for_plant(p); c.stub.apply(&mut sc); sc }, b)
     }).unwrap();
@@ -106,9 +125,18 @@ expect_running = true
     let trace = csv("engine.csv", &["time_s", "rpm", "throttle_deg", "torque_gas_nm"]).iter().map(|r| std::array::from_fn(|i| r[i].parse().unwrap())).collect();
     let misfires = csv("combustion.csv", &["time_s", "misfire"]).iter().filter(|r| !matches!(r[1].as_str(), "" | "none" | "no_fuel")).map(|r| r[0].parse().unwrap()).collect();
     let lambda = csv("combustion.csv", &["time_s", "lambda"]).iter().map(|r| [r[0].parse().unwrap(), r[1].parse().unwrap()]).filter(|r: &[f64; 2]| r[1].is_finite()).collect();
-    let injections = csv("cycles.csv", &["time_s", "kind"]).iter().filter(|r| r[1] == "injection").map(|r| r[0].parse().unwrap()).collect();
+    let injected = csv("cycles.csv", &["time_s", "kind", "output"]);
+    let injected = || injected.iter().filter(|r| r[1] == "injection").map(|r| (r[0].parse::<f64>().unwrap(), &r[2]));
+    let injections = injected().map(|(t, _)| t).collect();
+    // the board's injectors are wired in firing order
+    let order = order.into_inner();
+    let injections_of = (1..=order.len()).map(|k| { let net = format!("INJ{k}_CMD"); injected().filter(|(_, n)| **n == net).map(|(t, _)| t).collect() }).collect();
+    let charges = csv("combustion.csv", &["time_s", "cylinder", "lambda", "misfire"]).into_iter().map(|r| {
+        let cylinder: u32 = r[1].parse().unwrap();
+        Charge { t: r[0].parse().unwrap(), position: order.iter().position(|n| *n == cylinder).unwrap(), lambda: r[2].parse().unwrap(), misfire: r[3].clone() }
+    }).collect();
     let _ = std::fs::remove_dir_all(&out);
-    Run { s, trace, misfires, lambda, injections, target: target.get() }
+    Run { s, trace, misfires, lambda, injections, injections_of, charges, target: target.get() }
 }
 
 /// Runs every case and lists the ones that went wrong.

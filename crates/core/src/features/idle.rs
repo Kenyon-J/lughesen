@@ -68,8 +68,8 @@ impl Feature for Idle {
             return Request { at_least_pct: expected, air_at_least_pct, ..Request::NOTHING };
         }
 
-        // while the driver's request still wins, or there is no fuel, the speed says nothing about ours
-        let in_charge = last.torque_pct <= last.at_least_pct && last.no_fuel_by.is_none();
+        // while the driver's request still wins, or some cylinders have no fuel, the speed says nothing about ours
+        let in_charge = last.torque_pct <= last.at_least_pct && last.cut_by.is_none();
         self.held_up_s = if in_charge && last.air_by.is_some() && rpm > target { self.held_up_s + 1e-3 } else { 0.0 };
         let ours = (target - rpm).abs() < s.learn_within_rpm || self.held_up_s > s.learn_after_s;
         if in_charge && starting <= 0.0 && (ahead - rpm).abs() < STEADY_RPM && ours {

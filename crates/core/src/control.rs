@@ -221,7 +221,7 @@ impl Controller {
 
     /// What the engine can do right now, for DECIDE.
     pub fn offer(&self) -> Offer<'_> {
-        Offer { spark_btdc: self.now.advance_deg, torque_pct: self.torque_pct(self.facts.map_kpa), late_spark: &self.cal.late_spark }
+        Offer { spark_btdc: self.now.advance_deg, torque_pct: self.torque_pct(self.facts.map_kpa), late_spark: &self.cal.late_spark, cylinders: self.cal.cylinders }
     }
 
     /// Throttle opening, %, that lets in the air for this torque at the present speed.

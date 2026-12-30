@@ -65,14 +65,13 @@ impl<'a> Pipeline<'a> {
         let requests = self.features.ask(&self.facts, &self.decision);
         flow.pass(Stage::Ask);
         self.engine.propose();
-        let had_fuel = self.decision.no_fuel_by.is_none();
+        let was_cut = self.decision.cut;
         self.decision = decide(&self.engine.offer(), requests);
-        let off = self.decision.no_fuel_by.is_some();
-        if off == had_fuel { hal.note(Note::FuelOff { off }); }
+        if self.decision.cut != was_cut { hal.note(Note::FuelOff { cylinders: self.decision.cut }); }
         flow.pass(Stage::Decide);
         self.spark_btdc = limit(&self.decision, &self.facts, self.spark_btdc);
         flow.pass(Stage::Limit);
-        self.plan.write(core::array::from_fn(|i| self.engine.plan(i, self.spark_btdc, self.decision.no_fuel_by.is_none(), hal.tick_hz())));
+        self.plan.write(core::array::from_fn(|i| self.engine.plan(i, self.spark_btdc, self.decision.cut >> i & 1 == 0, hal.tick_hz())));
         self.move_throttle(hal);
         flow.pass(Stage::Act);
 

@@ -2,9 +2,11 @@ use super::*;
 
 const LATE: Curve<6> = Curve { x: [0.0, 6.0, 12.0, 18.0, 24.0, 30.0], y: [1.0, 0.99, 0.95, 0.9, 0.8, 0.7] };
 
-/// The table's spark is 20 deg, and there is air for 40 %.
+fn offer(cylinders: u8) -> Offer<'static> { Offer { spark_btdc: 20.0, torque_pct: 40.0, late_spark: &LATE, cylinders } }
+
+/// The table's spark is 20 deg, and there is air for 40 %, in eight cylinders.
 fn decided(requests: impl IntoIterator<Item = (Id, Request)>) -> Decision {
-    decide(&Offer { spark_btdc: 20.0, torque_pct: 40.0, late_spark: &LATE }, requests)
+    decide(&offer(8), requests)
 }
 
 fn at_most(id: u8, btdc: f32) -> (Id, Request) { (Id(id), Request { latest_spark_btdc: btdc, ..Request::NOTHING }) }
@@ -87,14 +89,33 @@ fn the_highest_air_floor_opens_the_throttle_and_the_spark_keeps_the_torque() {
     assert!((d.spark_btdc - 2.0).abs() < 0.01, "{d:?}");
 }
 
+fn cuts(id: u8, share: f32) -> (Id, Request) { (Id(id), Request { cut: share, ..Request::NOTHING }) }
+
 #[test]
-fn one_feature_is_enough_to_shut_the_fuel_off() {
-    let no_fuel = |id| (Id(id), Request { no_fuel: true, ..Request::NOTHING });
-    let [a, b, c] = [needs(0, 30.0, 2.0), no_fuel(2), no_fuel(1)];
-    for order in [[a, b, c], [c, b, a], [b, a, c]] {
-        let d = decided(order);
-        assert_eq!(d.no_fuel_by, Some(Id(1)));
-        assert_eq!((d.torque_pct, d.air_pct), (30.0, 32.0), "air and spark stay ready for its return");
+fn the_deepest_cut_wins_and_leaves_air_and_spark_alone() {
+    let without = decided([needs(0, 30.0, 2.0)]);
+    let [a, b, c, d, bad] = [needs(0, 30.0, 2.0), cuts(1, 0.25), cuts(3, 0.5), cuts(2, 0.5), cuts(4, f32::NAN)];
+    for order in [[a, b, c, d, bad], [bad, d, c, b, a], [c, a, bad, d, b]] {
+        let x = decided(order);
+        assert_eq!((x.cut.count_ones(), x.cut_by), (4, Some(Id(2))), "not the sum of them");
+        assert_eq!(Decision { cut: 0, cut_by: None, ..x }, without, "air and spark stay ready for its return");
     }
-    assert_eq!(decided([a]).no_fuel_by, None);
+    assert_eq!((decided([cuts(0, 7.0)]).cut, decided([cuts(0, -1.0)]).cut), (0xff, 0));
+    let slight = decided([cuts(0, 0.05)]);
+    assert_eq!((slight.cut, slight.cut_by), (0, None), "too little for even one cylinder");
+}
+
+/// By firing position: every other cylinder, not one bank of the firing order and then the next.
+#[test]
+fn a_cut_is_spread_over_the_firing_order() {
+    let off = |n: u8, k: u8| decide(&offer(n), [cuts(0, k as f32 / n as f32)]).cut;
+    assert_eq!((off(8, 2), off(8, 4), off(4, 2), off(6, 3)), (0b0001_0001, 0b0101_0101, 0b0101, 0b01_0101));
+    assert_eq!(decided([cuts(0, 0.45)]).cut.count_ones(), 4, "3.6 cylinders");
+    for n in 1..=8 {
+        assert_eq!(off(n, n), 0xffu8 >> (8 - n), "{n} cylinders");
+        for k in 0..n {
+            let (fewer, more) = (off(n, k), off(n, k + 1));
+            assert!(fewer & more == fewer && more.count_ones() == k as u32 + 1, "one more of {n}, and the others stay: {fewer:b}, {more:b}");
+        }
+    }
 }

@@ -179,10 +179,12 @@ pub struct Engine {
     cycles: Vec<u64>,
     rng: ChaCha8Rng,
     sig_misfire: SignalId,
+    /// By firing position, beside the one for all.
+    sig_misfire_of: Vec<SignalId>,
     sig_phase: SignalId,
     sig_rpm: SignalId,
     sig_run: SignalId,
-    pulses: Vec<f64>,
+    pulses: Vec<(usize, f64)>,
     /// Profile state of the current step.
     st: State,
     seq: u64,
@@ -370,6 +372,7 @@ impl Engine {
             exh_seq: 0,
             t_evc: vec![d.air.temperature_k; n],
             sig_misfire: bus.signal("engine.misfire"),
+            sig_misfire_of: (0..n).map(|k| bus.signal(&format!("engine.misfire.cyl{}", d.geometry.firing_order[k]))).collect(),
             sig_phase: bus.signal("engine.spark_phase"),
             sig_rpm: bus.signal("engine.rpm"),
             sig_run: bus.signal("profile.run"),
@@ -804,7 +807,7 @@ impl Engine {
             self.pending.push((self.sig_knock[k], 0.0));
         }
         if r.misfire.counts() {
-            self.pulses.push(r.misfire.code());
+            self.pulses.push((k, r.misfire.code()));
         }
         if let (Some(log), Some(ch)) = (&mut self.log, c.charge) {
             let lambda = if ch.m_fuel > 0.0 { ch.m_air / (AFR_ST * ch.m_fuel) } else { f64::INFINITY };
@@ -991,9 +994,11 @@ impl Model for Engine {
                 self.theta = s.theta1;
                 self.omega = s.omega1;
                 self.t0 += s.dt;
-                for code in std::mem::take(&mut self.pulses) {
-                    bus.set(t, self.sig_misfire, code);
-                    bus.set(t, self.sig_misfire, 0.0);
+                for (k, code) in std::mem::take(&mut self.pulses) {
+                    for sig in [self.sig_misfire, self.sig_misfire_of[k]] {
+                        bus.set(t, sig, code);
+                        bus.set(t, sig, 0.0);
+                    }
                 }
                 for (sig, v) in std::mem::take(&mut self.pending) {
                     bus.set(t, sig, v);

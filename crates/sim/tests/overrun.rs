@@ -18,12 +18,13 @@ fn coasts_without_fuel_and_burns_it_again_at_once() {
         r.sound()?;
         let n = r.injected(13.0, 19.0);
         if n > 0 { return Err(format!("{n} injections while coasting")); }
-        let back = *r.injections.iter().find(|t| **t > 19.0).ok_or("the fuel stays off")?;
+        let returns = r.fuel_returns(19.0);
+        if returns.len() != r.injections_of.len() { return Err("some fuel stays off".into()); }
+        let back = returns.iter().copied().fold(f64::MAX, f64::min);
         let rpm = r.mean(1, back - 0.02, back + 0.02);
-        // fuel injected now burns within two turns
-        let burns = back + 120.0 / rpm;
-        let l: Vec<f64> = r.lambda.iter().filter(|x| x[0] > burns + 120.0 / rpm && x[0] < back + 2.0).map(|x| x[1]).collect();
-        let (lo, hi) = l.iter().fold((f64::MAX, 0.0f64), |(a, b), x| (a.min(*x), b.max(*x)));
+        // fuel injected now burns within two turns; from the next charge on, each cylinder has its mixture
+        let settled = |c: &&Charge| c.t > returns[c.position] + 240.0 / rpm && c.t < back + 2.0;
+        let (lo, hi) = r.charges.iter().filter(settled).fold((f64::MAX, 0.0f64), |(a, b), c| (a.min(c.lambda), b.max(c.lambda)));
         let step = r.mean(3, back + 0.3, back + 0.6) - r.mean(3, back - 0.3, back);
         println!("{e} {c} {clt}: back at {rpm:.0} rpm, lambda {lo:.2} to {hi:.2}, torque steps by {step:.0} Nm");
         if rpm < r.target + 400.0 { return Err(format!("back only at {rpm:.0} rpm")); }
@@ -37,6 +38,33 @@ fn coasts_without_fuel_and_burns_it_again_at_once() {
             if from_lift > 0 || counted > 3 || r.misfires.len() < 100 { return Err(format!("{counted} misfires counted, {from_lift} as the throttle shuts, {} in all", r.misfires.len())); }
         }
         Ok(())
+    });
+}
+
+/// A cylinder at a time, so that a car in gear feels no blow: 100 ms apart while it coasts, 30 ms apart for a foot on the pedal.
+/// An engine falling freely cannot wait for that.
+#[test]
+fn the_fuel_returns_a_cylinder_at_a_time() {
+    let coast = driven(&[(7.0, 1000.0, 0.0), (8.0, 4500.0, 60.0), (12.0, 4500.0, 60.0), (12.01, 4500.0, 0.0), (15.0, 4000.0, 0.0), (23.0, 1000.0, 0.0)]);
+    let press = driven(&[(7.0, 1000.0, 0.0), (8.0, 3000.0, 30.0), (12.0, 3000.0, 30.0), (12.01, 3000.0, 0.0), (16.0, 3000.0, 0.0), (16.02, 3000.0, 8.0)]);
+    let neutral = pedal(&[(9.0, 0.0), (9.01, 60.0), (9.8, 60.0), (9.81, 0.0)]);
+    let cases = ENGINES.iter().flat_map(|e| [("coast", 19.0, &coast), ("press", 16.0, &press), ("neutral", 11.1, &neutral)].map(|c| (*e, c)));
+    all(cases.collect(), |&(e, (how, cut_by, profile))| {
+        let r = run(e, "typ", 90.0, 25.0, profile);
+        r.sound()?;
+        let mut back = r.fuel_returns(cut_by);
+        back.sort_by(f64::total_cmp);
+        let (n, took) = (back.len(), back.last().unwrap() - back[0]);
+        let together = back.iter().map(|t| back.iter().filter(|u| (0.0..0.08).contains(&(**u - t))).count()).max().unwrap();
+        println!("{e} {how}: {n} cylinders in {:.0} ms, up to {together} within 80 ms; torque {:.0} Nm, then {:.0}, {:.0}, {:.0}, {:.0} every 0.1 s", took * 1e3,
+            r.mean(3, back[0] - 0.1, back[0]), r.mean(3, back[0], back[0] + 0.1), r.mean(3, back[0] + 0.1, back[0] + 0.2), r.mean(3, back[0] + 0.2, back[0] + 0.3), r.mean(3, back[0] + 0.3, back[0] + 0.4));
+        let as_meant = match how {
+            "coast" => took > 0.07 * n as f64 && together <= 2,
+            "press" => (0.02 * n as f64..0.045 * n as f64).contains(&took),
+            // an engine cycle takes 0.1 s here, so sooner is hardly possible
+            _ => took < 0.05 * n as f64,
+        };
+        if as_meant { Ok(()) } else { Err(format!("{n} cylinders in {:.0} ms, {together} together", took * 1e3)) }
     });
 }
 
@@ -101,9 +129,7 @@ fn a_throttle_snapped_shut_floods_no_cylinder() {
     let cases = ENGINES.iter().flat_map(|e| [(0.0, 4500.0), (20.0, 4500.0), (20.0, 5800.0), (90.0, 4500.0), (90.0, 5800.0)].map(|(t, n)| (*e, t, n)));
     all(cases.collect(), |&(e, clt, rpm)| {
         let r = run(e, "typ", clt, 15.0, &driven(&[(7.0, 1000.0, 0.0), (8.0, rpm, 100.0), (12.0, rpm, 100.0), (12.01, rpm, 0.0)]));
-        // warm walls dry at once when the fuel is cut, and what burns badly then is the cut's doing; cold ones feed the engine on
-        let end = if clt < 90.0 { 13.5 } else { r.injections.iter().copied().filter(|t| *t < 13.0).fold(12.0, f64::max) };
-        let flooded = r.misfires.iter().filter(|t| (12.0..end + 0.03).contains(*t)).count();
+        let flooded = r.flooded(12.0, 13.5);
         let plate = |t: f64| r.mean(2, t, t + 0.1);
         println!("{e} {clt} {rpm}: {flooded} misfires; {:.0} Nm, then {:.0}, {:.0}, {:.0} after 0.5, 1.5, 2.5 s", r.mean(3, 11.0, 12.0), r.mean(3, 12.4, 12.6), r.mean(3, 13.4, 13.6), r.mean(3, 14.4, 14.6));
         if flooded > 0 { return Err(format!("{flooded} misfires")); }

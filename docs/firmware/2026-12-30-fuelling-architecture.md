@@ -1,6 +1,6 @@
 # Fuelling architecture: review and proposal
 
-Date: 2026-12-30. **Approved; steps 1 and 2 are built, the rest is not.** It covers six weak spots found on the bench, what the literature and production
+Date: 2026-12-30. **Approved; steps 1 to 3 are built, the rest is not.** It covers six weak spots found on the bench, what the literature and production
 practice say, and what we should do. Figures marked *bench* were measured for this review. Those for rules that do not exist yet come from
 throw-away prototypes, which have not been through the full test suite. The rule first proposed in section 1 did not survive its tests; what replaced it, and why,
 is told there. Step 2 has [a design of its own](2026-12-30-injector-design.md), which corrects sections 1 and 3 in three places.
@@ -12,7 +12,7 @@ Sources are marked **[full]** read whole, **[part]** partly read, **[extract]** 
 | # | Symptom | Cause | Remedy |
 |---|---|---|---|
 | 1 | 40-70 misfires as the throttle snaps shut | **Our own limit** on how much fuel the wall is trusted to give: we kept injecting into flooded ports | A better rule for doubting the wall. **Built:** 0 misfires, warm |
-| 2 | Torque step as the fuel returns | All cylinders at once. Spark is already late and the walls already compensated | Return cylinders in steps |
+| 2 | Torque step as the fuel returns | All cylinders at once. Spark is already late and the walls already compensated | Return cylinders in steps. **Built** |
 | 3 | 37 `injector_small_pulse` failures | The firmware assumes a straight-line injector; the bench only adds scatter, so it cannot test a cure | A curve for short pulses, on the bench first. **Built** |
 | 4 | Half-warm stalls | Port walls unlike the tune | Rule 1 helps and does not cure. A lambda sensor is too late for the event itself, but can teach the wall figures |
 | 5 | Hot restarts | Not modelled. Fuel vapour matters more than the air sensor | Heat soak on the bench, then a hot-restart correction |
@@ -114,6 +114,9 @@ is the "depth of cut" row the architecture already has, and rev limit, launch an
 **The catch.** Eight steps of 100 ms take 0.8 s, and an engine falling freely gets from the return speed to its lowest in about 0.27 s (*bench*, one run: the Ford at 50 °C). So the steps
 are paced to finish before the predicted speed reaches idle: slow in gear, all at once in neutral. This needs no gear sensor.
 
+**Built in step 3**, with the clock and the speed in one rule: [design and figures](2026-12-29-overrun-design.md#3-back-a-cylinder-at-a-time). The settings became times for the whole return, since a feature does
+not know the number of cylinders. Shutting off in steps was tried as well, and floods wet ports.
+
 The bench has no driveline. It can show the torque's shape, not whether a car jerks.
 
 ## 3. Short pulses
@@ -157,7 +160,7 @@ too simple.**
 rate at which the speed falls, in idle's look ahead and in the fuel's return.
 
 **What is left**
-1. The rule as built: 11 to 2, and none of them stalls. Both are the LS1 at 50 °C, one at each extreme.
+1. The rule as built: 11 to 2, and none of them stalls. Both are the LS1 at 50 °C, one at each extreme. *Step 3:* the sweep tries one moment of letting go; at 12 of 20 moments the one with the most wall fuel does stall.
 2. **Learn the wall.** Motorola identified the film figures on line from the exhaust sensor [13, extract]. After a throttle change the λ error shows whether the wall gave more or less than believed. Two learned
    scales, on X and on τ, updated over many events. This makes the *next* lift better, which is all feedback can do here.
 3. **Two trims, kept apart from it.** *Fast:* bounded, steady running, frozen while cut, changing or cold. *Learned:* a coarse table by speed and load, moved slowly by the fast one. It repairs air and injector
@@ -199,8 +202,8 @@ New ones:
 | **done:** `richest` | scalar | λ |
 | **done:** `idle.least_charge` | scalar | share of idle's charge |
 | **done:** `least_air.most_pct` | curve by coolant | % torque |
-| `overrun.return_step_s`, `overrun.return_step_pedal_s` | scalars | s; start at 0.1 and 0.03 [8] |
-| `overrun.cylinders_per_step` | scalar | count |
+| **done:** `overrun.coasting_s`, `overrun.pressed_s` | scalars | s for all cylinders; start at 0.1 and 0.03 each [8] |
+| **done:** `overrun.within_rpm` | scalar | rpm |
 | `charge.sensor_lag_s` | curve by air flow | s |
 | `hot_restart.air_rise_c`, `.coolant_min_c` | scalars | °C; start at 12 [14] and 75 [17] |
 | `hot_restart.extra`, `.fade_s` | curve by injector °C, scalar | multiplier, s |
@@ -215,7 +218,7 @@ Unchanged: `ve`, `lambda`, `coolant_share`, `crank`, `after_start`, `warm_up`, `
 
 1. **The wall rule**, then the full suite, sabotage and margins. *Built.* Then `overrun-cut` can merge.
 2. **Injector:** bench slope, then the curve, dead-time table and checks; `burnable_pct`. *Built.*
-3. **Return in steps:** `cut` in place of `no_fuel`, decided by the arbiter like any other request.
+3. **Return in steps:** `cut` in place of `no_fuel`, decided by the arbiter like any other request. *Built.*
 4. **Heat soak:** bench, then charge temperature and hot restart.
 5. **`cal`: settings, storage, tuning link.** All shapes are now settled.
 6. **Closed loop:** fast trim, learned trim, then the learned wall.

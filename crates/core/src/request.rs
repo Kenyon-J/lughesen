@@ -1,7 +1,7 @@
 //! Requests and the one place that decides between them. Design section 5.
 //!
 //! Torque is a share of the engine's best at sea level, in percent, before friction: 0 is no combustion at all.
-use crate::table::Curve;
+use crate::{scheduler::MAX_CYLINDERS, table::Curve};
 
 /// What one feature would like. Asking for nothing is the same as not being there.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -16,12 +16,13 @@ pub struct Request {
     pub air_at_least_pct: f32,
     /// Fire no earlier than this, degrees before TDC.
     pub latest_spark_btdc: f32,
-    /// No fuel at all. It beats every torque, so ask only when no torque is wanted.
-    pub no_fuel: bool,
+    /// Share of the cylinders to go without fuel, 0 to 1. How much, never which: two features that each want a quarter off get a
+    /// quarter. It takes away torque that others asked for.
+    pub cut: f32,
 }
 
 impl Request {
-    pub const NOTHING: Request = Request { wanted_pct: 0.0, at_least_pct: 0.0, reserve_pct: 0.0, air_at_least_pct: 0.0, latest_spark_btdc: f32::INFINITY, no_fuel: false };
+    pub const NOTHING: Request = Request { wanted_pct: 0.0, at_least_pct: 0.0, reserve_pct: 0.0, air_at_least_pct: 0.0, latest_spark_btdc: f32::INFINITY, cut: 0.0 };
 }
 
 /// A feature, by its place in the list of features.
@@ -37,6 +38,7 @@ pub struct Offer<'a> {
     pub torque_pct: f32,
     /// Share of that torque left, by degrees later than the table's spark. Falls from 1.
     pub late_spark: &'a Curve<6>,
+    pub cylinders: u8,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -55,22 +57,24 @@ pub struct Decision {
     pub torque_by: Option<Id>,
     /// Whose latest spark was used; none when the spark is the table's, or serves the torque.
     pub spark_by: Option<Id>,
-    /// Who shut the fuel off; none when there is fuel.
-    pub no_fuel_by: Option<Id>,
+    /// The cylinders without fuel, a bit for each firing position.
+    pub cut: u8,
+    /// Whose request that was; none when every cylinder has fuel.
+    pub cut_by: Option<Id>,
 }
 
-/// The highest torque and the most retarded spark win. The requests may come in any order: a tie goes to the feature
+/// The highest torque, the most retarded spark and the deepest cut win. The requests may come in any order: a tie goes to the feature
 /// listed first, and a request that is not a number asks for nothing.
 pub fn decide(offer: &Offer, requests: impl IntoIterator<Item = (Id, Request)>) -> Decision {
-    let (mut wanted, mut at_least, mut air, mut latest, mut reserve) = (Bid::none(0.0), Bid::none(0.0), Bid::none(0.0), Bid::none(f32::INFINITY), 0.0f32);
-    let mut no_fuel_by = None;
+    let (mut wanted, mut at_least, mut air, mut cut) = (Bid::none(0.0), Bid::none(0.0), Bid::none(0.0), Bid::none(0.0));
+    let (mut latest, mut reserve) = (Bid::none(f32::INFINITY), 0.0f32);
     for (id, r) in requests {
         wanted.take(id, r.wanted_pct, r.wanted_pct > wanted.value);
         at_least.take(id, r.at_least_pct, r.at_least_pct > at_least.value);
         air.take(id, r.air_at_least_pct, r.air_at_least_pct > air.value);
         latest.take(id, r.latest_spark_btdc, r.latest_spark_btdc < latest.value);
+        cut.take(id, r.cut, r.cut > cut.value);
         reserve = reserve.max(r.reserve_pct);
-        if r.no_fuel && no_fuel_by.is_none_or(|by| id < by) { no_fuel_by = Some(id); }
     }
     let torque = if wanted.value > at_least.value { wanted } else { at_least };
     let latest_share = offer.late_spark.y[offer.late_spark.y.len() - 1];
@@ -79,8 +83,19 @@ pub fn decide(offer: &Offer, requests: impl IntoIterator<Item = (Id, Request)>) 
     if air.value <= enough { air = Bid::none(enough); }
     let spark = spark_for(offer, torque.value, air.value - torque.value);
     let limited = latest.value < spark;
+    let without_fuel = spread(cut.value, offer.cylinders);
     Decision { torque_pct: torque.value, at_least_pct: at_least.value, air_pct: air.value, air_by: air.by, lowest_pct,
-        spark_btdc: if limited { latest.value } else { spark }, torque_by: torque.by, spark_by: latest.by.filter(|_| limited), no_fuel_by }
+        spark_btdc: if limited { latest.value } else { spark }, torque_by: torque.by, spark_by: latest.by.filter(|_| limited),
+        cut: without_fuel, cut_by: cut.by.filter(|_| without_fuel != 0) }
+}
+
+/// Which cylinders make up this share of them, a bit for each firing position: as evenly apart as can be, so that the engine
+/// pulls evenly. A deeper cut adds to a shallower one, so a cylinder whose port has been wetted again keeps its fuel.
+fn spread(share: f32, cylinders: u8) -> u8 {
+    const BITS: u32 = MAX_CYLINDERS.trailing_zeros();
+    let count = (share * cylinders as f32 + 0.5) as usize;
+    // counting with the bits reversed goes 0, 4, 2, 6, 1, 5, 3, 7
+    (0..MAX_CYLINDERS as u8).map(|k| k.reverse_bits() >> (u8::BITS - BITS)).filter(|i| *i < cylinders).take(count).fold(0, |set, i| set | 1 << i)
 }
 
 /// The spark that gives the torque from the air there is. Only with air to spare by intent: otherwise the air alone sets the

@@ -158,8 +158,7 @@ Afterwards an independent **monitor** checks the result, and only then is the wa
 | **Air** at least: enough for the charge to burn | highest | 0 % |
 | Mixture for protection: hot exhaust, knock | richest | no demand |
 | Latest-allowed spark, **per cylinder**: knock | most retarded | the spark table |
-| No fuel at all: overrun | one is enough | fuel |
-| Depth of cut: rev limit, traction, launch (not built yet) | deepest | none |
+| Depth of cut: overrun; later rev limit, traction, launch | deepest | none |
 | Cylinders shut off by a fault | union | none |
 | Outputs inhibited | union | none |
 
@@ -170,7 +169,7 @@ torque away without stalling the engine, while protection still beats everything
 * **A missing feature is the same as one that asks for nothing.** Removing it cannot disturb the others. A test shuffles the
   features and expects the same decision.
 * **Depth, not cylinders.** If two features each asked to cut two cylinders, a union could cut four. They ask how much, the
-  deepest wins, and DECIDE alone picks and rotates the cylinders.
+  deepest wins, and DECIDE alone picks the cylinders, and will rotate them once a cut can be held at part depth.
 
 ### Air is slow, spark is quick
 

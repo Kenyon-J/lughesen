@@ -91,8 +91,8 @@ pub enum Note {
     CrankPosition { angle_deg: f32 },
     /// Where the firmware wants the throttle plate, degrees from the closed stop.
     ThrottleTarget { deg: f32 },
-    /// The firmware shut the fuel off on purpose, or turned it on again.
-    FuelOff { off: bool },
+    /// The cylinders the firmware now gives no fuel on purpose, a bit for each place in the firing order. 0: all have fuel.
+    FuelOff { cylinders: u8 },
     /// The measured lambda the firmware decoded from the wideband controller.
     Lambda { value: f32 },
 }

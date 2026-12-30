@@ -50,7 +50,8 @@ model, not tables. A misfired cylinder still compresses and expands (gas spring)
   suspended during fuel cut).
   *2026-12-29:* walls still give off fuel after a cut, too little to burn. The `misfire` check therefore ignores **lean** misfires while the
   firmware reports `Note::FuelOff`, and one more per cylinder when the fuel returns. Rich, sparkless and weak-spark ones still count.
-  The cycle log shows all of them.
+  The cycle log shows all of them. *2026-12-30:* a cut can leave out single cylinders, so the note names them and only theirs are excused.
+  The new `fuel_cut` check fails if one of them is still injected 200 ms after the note.
 * **Mixture limits:** λ outside 0.6..1.6 is a misfire. Combustion efficiency falls off for λ < 1 (fuel not fully
   burnt, standard linear fit); Δθ_b is shortest near λ ≈ 0.9.
 * **Cycle-to-cycle variation:** burn duration and efficiency get a seeded Gaussian perturbation (default COV of IMEP

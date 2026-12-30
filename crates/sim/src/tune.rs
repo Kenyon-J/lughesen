@@ -88,7 +88,7 @@ impl Tune {
         let mut features = Settings { cranking_spark: Some(Default::default()), ..Settings::default() };
         if plate.is_some() {
             let idle = idle(d);
-            (features.driver, features.overrun) = (Some(pedal()), Some(overrun(&idle)));
+            (features.driver, features.overrun) = (Some(pedal()), Some(overrun(&idle, d.geometry.cylinders)));
             // 2.75 is enough for every throttle snapped shut from 4500 and 5800 rpm, 0 to 90 degC
             features.least_air = Some(least_air::Settings { most_pct: Curve { y: idle.torque_pct.y.map(|t| 3.0 * t), ..idle.torque_pct } });
             features.idle = Some(idle);
@@ -210,11 +210,13 @@ fn idle(d: &EngineData) -> idle::Settings {
 }
 
 /// Estimates. A cold engine keeps its fuel: its port walls take many seconds to dry and to wet again.
-fn overrun(idle: &idle::Settings) -> overrun::Settings {
+fn overrun(idle: &idle::Settings, cylinders: usize) -> overrun::Settings {
     const NEVER: f32 = 20_000.0;
     let target = idle.target_rpm;
     let back = |i: usize| if target.x[i] < 20.0 { NEVER } else { target.y[i] + 500.0 };
-    overrun::Settings { back_rpm: Curve { x: target.x, y: from_fn(back) }, margin_rpm: 300.0, delay_s: 0.3, after_start_s: 5.0 }
+    overrun::Settings { back_rpm: Curve { x: target.x, y: from_fn(back) }, margin_rpm: 300.0, within_rpm: 250.0, delay_s: 0.3, after_start_s: 5.0,
+        // 100 and 30 ms a cylinder, as US 5,119,781 has it
+        coasting_s: 0.1 * cylinders as f32, pressed_s: 0.03 * cylinders as f32 }
 }
 
 fn position(t: &ThrottleSpec, d: &EngineData) -> ThrottleCal {

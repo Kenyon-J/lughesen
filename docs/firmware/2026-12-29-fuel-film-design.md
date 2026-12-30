@@ -52,5 +52,5 @@ BOB, LS1, BP4W on the generic board. "Corners": every part and the film at min o
   With a cable, from 5800 rpm, the LS1 at typ still has 34; see the
   [fuelling review](2026-12-30-fuelling-architecture.md#1-throttle-snapped-shut).
 * **Half-warm walls unlike the tune** (50-65 °C, every film figure at its edge) can stall an engine that is revved and let go. See the
-  [overrun design](2026-12-29-overrun-design.md#4-limits).
+  [overrun design](2026-12-29-overrun-design.md#5-limits).
 * After the start flare some pulses are too short for the injector to repeat well (`injector_small_pulse`).

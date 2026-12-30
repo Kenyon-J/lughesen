@@ -51,8 +51,8 @@ Then the fuelling, in the order of the review (`docs/firmware/2026-12-30-fuellin
 |---|---|
 | 1. A better rule for how far the port-wall estimate is trusted: no rich misfires on a snapped-shut throttle, warm | done on the bench |
 | 2. Injector model with a curve for short pulses, on the bench first; least air that still burns (`docs/firmware/2026-12-30-injector-design.md`) | done on the bench |
-| 3. Fuel returns in steps after a cut: a depth of cut, decided like every other request | next |
-| 4. Heat soak and hot restarts | planned |
+| 3. Fuel returns in steps after a cut: a depth of cut, decided like every other request (`docs/firmware/2026-12-29-overrun-design.md`, section 3) | done on the bench |
+| 4. Heat soak and hot restarts | next |
 | 5. Settings schema, tuning link and storage | planned |
 | 6. Closed-loop fuelling, with learned trims and a learned wall | planned |
 | 7. Throttle monitor, before any electronic throttle runs on an engine | planned |
@@ -176,3 +176,4 @@ Then the fuelling, in the order of the review (`docs/firmware/2026-12-30-fuellin
 - 2026-12-29: idle control and the electronic throttle, as requests for torque; on the bench, burn angles that depend on the charge.
 - 2026-12-30: fuelling reviewed against literature and production practice; port-wall doubt becomes a second, faster-drying estimate.
 - 2026-12-30: injectors flow more on short pulses, on the bench and in the firmware; the arbiter gets a floor under the air, so a snapped-shut throttle no longer floods cold engines.
+- 2026-12-30: a fuel cut has a depth, and the arbiter picks the cylinders; after coasting they get their fuel back one at a time.
