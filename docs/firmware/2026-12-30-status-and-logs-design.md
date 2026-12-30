@@ -63,10 +63,10 @@ Looking at the logs of the bench paid off at once.
 * **Flood clear did not work with an electronic throttle.** It looked at the plate, which opens only after the pedal, and by then there was fuel: the LS1 started and ran up to 8000 rpm with the pedal on the floor. It now goes by the pedal, as GM
   does [1], and by the plate only on a cable throttle.
 * **Lost edges set the counters back to zero,** and one start would have been counted as two. Fixed.
-* **The throttle shakes with the pedal on the floor and the engine slow.** From 100 % torque to a little less, the plate's target jumps by up to half its travel, and the noise of the pedal sensor is enough for that. **Not fixed.** A gradual
+* **The throttle shakes with the pedal on the floor and the engine slow.** From 100 % torque to a little less, the plate's target jumps by up to half its travel, and the noise of the pedal sensor is enough for that. A gradual
   opening cures it, but then a snapped-shut throttle floods two engines at 20 °C, and the reason lies elsewhere:
 * **The throttle controller stores force while the plate rests on its open stop,** and keeps it (3.75 of at most 4 V) as long as it is more than 3° off. The plate then trails its target by 3.5 to 4° on the way shut. With that gone it overshoots
-  instead, and the manifold runs short of air. So the snapped-shut throttle on the bench is partly free of misfires **because of this fault**. Both belong together and come next; the test for the jump is in place, and ignored until then.
+  instead, and the manifold runs short of air. So the snapped-shut throttle on the bench is partly free of misfires **because of this fault**. Both belonged together, and were [fixed next](2026-12-30-throttle-design.md).
 
 ## Sources
 

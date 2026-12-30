@@ -508,16 +508,17 @@ fn a_flooded_engine_is_cleared_by_the_pedal_if_there_is_one() {
 /// A slow engine is full long before the throttle is. Between nearly all torque and all of it the plate must not jump, or the noise
 /// of the pedal's sensor shakes it.
 #[test]
-#[ignore = "known fault: waits for the throttle controller to follow a moving target without lag or overshoot (ROADMAP.md)"]
 fn the_last_of_the_torque_opens_the_throttle_the_rest_of_the_way() {
-    let mut k = cal();
-    // 101 kPa from half open on
-    for (row, pct) in k.map_estimate.z.iter_mut().zip(k.map_estimate.y) { *row = [30.0 + (pct * 1.45).min(71.4); 12]; }
-    let mut c = Controller::new(k, None);
-    hold(&mut c, warm(), 10);
-    let at: Vec<f32> = (0..=1000).map(|i| c.throttle_pct(i as f32 * 0.1)).collect();
-    let jump = at.windows(2).map(|w| w[1] - w[0]).fold(0.0, f32::max);
-    assert!(jump < 1.5 && at.windows(2).all(|w| w[1] >= w[0]), "{jump} % at once");
-    assert_eq!(at[1000], 100.0);
-    assert!(at[900] < 50.0, "no more than it takes: {}", at[900]);
+    // all the air there is from half open on; with a restriction on the way it never comes up to what the settings call full
+    for most in [101.4, 99.0] {
+        let mut k = cal();
+        for (row, pct) in k.map_estimate.z.iter_mut().zip(k.map_estimate.y) { *row = [30.0 + (pct * 1.45).min(most - 30.0); 12]; }
+        let mut c = Controller::new(k, None);
+        hold(&mut c, warm(), 10);
+        let at: Vec<f32> = (0..=1000).map(|i| c.throttle_pct(i as f32 * 0.1)).collect();
+        let jump = at.windows(2).map(|w| w[1] - w[0]).fold(0.0, f32::max);
+        assert!(jump < 1.5 && at.windows(2).all(|w| w[1] >= w[0]), "{jump} % at once, {most} kPa at most");
+        assert_eq!(at[1000], 100.0);
+        assert!(at[900] < 50.0, "no more than it takes: {}", at[900]);
+    }
 }

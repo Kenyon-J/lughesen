@@ -1,5 +1,5 @@
-//! Electronic throttle position: spring compensation plus PID on the plate angle, at 1 kHz.
-//! Design: docs/firmware/2026-12-29-idle-design.md. The pedal and throttle cross-checks a car needs are NOT here yet: for
+//! Electronic throttle position: spring compensation, the speed the target moves at, and PID on what is left, at 1 kHz.
+//! Design: docs/firmware/2026-12-30-throttle-design.md. The pedal and throttle cross-checks a car needs are NOT here yet: for
 //! the bench only.
 use crate::sensors::Readings;
 use lughesen_cal::settings;
@@ -22,8 +22,13 @@ settings! {
         pub kp: f32 ["V/°", 0.0..=100.0; expert],
         /// The same for each second that it lasts.
         pub ki: f32 ["V/(° s)", 0.0..=1000.0; expert],
-        /// Volts against each deg/s of the plate.
+        /// Volts for each deg/s that the plate is too slow or too fast.
         pub kd: f32 ["V s/°", 0.0..=10.0; expert],
+        /// How hard the plate is asked to speed up and to brake. More than a weak motor on a low battery can do, and the plate
+        /// goes past its target.
+        pub accel: f32 ["°/s²", 1000.0..=1000000.0; expert],
+        /// How far the plate trails a moving target. Less than it needs to stop, and it goes past one that stops at once.
+        pub trail_ms: f32 ["ms", 1.0..=100.0; expert],
         /// Smoothing of the speed signal.
         pub speed_ms: f32 ["ms", 0.0..=100.0; expert],
         /// Motor volts per deg/s: its back-EMF.
@@ -34,9 +39,10 @@ settings! {
     rules(s) { s.max_deg > s.limp_deg => "throttle.limp_deg" is "is not below max_deg" }
 }
 
-/// The integrator works within this distance of the target, and gives at most this.
-const NEAR_DEG: f32 = 3.0;
+/// The integrator gives at most this.
 const MAX_INTEGRAL_V: f32 = 4.0;
+/// A target this far away is one to move to, not the sensor's noise.
+const AWAY_DEG: f32 = 0.3;
 /// Finding the closed stop: extra closing volts, how long the plate must rest, when to give up, largest believable offset.
 const SEAT_V: f32 = 1.5;
 const REST_MS: u16 = 40;
@@ -53,12 +59,30 @@ pub struct Throttle {
     zero_deg: f32,
     last: Option<f32>,
     speed: f32,
+    /// Where the plate should be by now. None: wherever it is.
+    path: Option<Motion>,
     integral_v: f32,
+}
+
+/// An angle and how fast it moves, °/s.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Motion { deg: f32, speed: f32 }
+
+impl Motion {
+    /// A millisecond further on the way to `target`, no harder than `accel` and in time to stop there: at a speed in
+    /// proportion to the distance when near, and at one that can still be braked when far.
+    fn towards(self, target: f32, accel: f32, trail_ms: f32) -> Motion {
+        let (off, per_s) = (target - self.deg, 1e3 / trail_ms);
+        let (far, near) = (off.abs(), accel / (per_s * per_s));
+        let fastest = if far <= near { per_s * far } else { libm::sqrtf(accel * (2.0 * far - near)) };
+        let speed = self.speed + (fastest.copysign(off) - self.speed).clamp(-accel * 1e-3, accel * 1e-3);
+        Motion { deg: self.deg + speed * 1e-3, speed }
+    }
 }
 
 impl Throttle {
     pub fn new(cal: ThrottleCal) -> Self {
-        Throttle { cal, zero: Zero::Seeking { ms: 0, rest_ms: 0, at: f32::MAX, mean: 0.0 }, zero_deg: 0.0, last: None, speed: 0.0, integral_v: 0.0 }
+        Throttle { cal, zero: Zero::Seeking { ms: 0, rest_ms: 0, at: f32::MAX, mean: 0.0 }, zero_deg: 0.0, last: None, speed: 0.0, path: None, integral_v: 0.0 }
     }
 
     pub fn zero_deg(&self) -> f32 { self.zero_deg }
@@ -80,19 +104,28 @@ impl Throttle {
     /// Every millisecond: motor volts, positive opening. None: leave the plate to its springs (no position signal).
     pub fn on_tick(&mut self, target_deg: f32, r: &Readings) -> Option<f32> {
         let c = self.cal;
-        let Some(raw) = r.tps_pct.map(|p| p * c.deg_per_pct) else { (self.last, self.integral_v) = (None, 0.0); return None };
+        let Some(raw) = r.tps_pct.map(|p| p * c.deg_per_pct) else {
+            (self.last, self.speed, self.path, self.integral_v) = Default::default();
+            return None;
+        };
         let deg = raw - self.zero_deg;
+        let target = target_deg.clamp(0.0, c.max_deg);
         self.speed += ((deg - self.last.unwrap_or(deg)) * 1e3 - self.speed) / (1.0 + c.speed_ms);
         self.last = Some(deg);
         if let Some(v) = self.seek(raw, r.rpm > 0.0) { return Some(v); }
         // the wire may be breaking: only hold until the sensor code has made up its mind
-        if r.tps_suspect { return Some(self.hold(deg).clamp(-c.max_v, c.max_v)); }
-        let e = target_deg.clamp(0.0, c.max_deg) - deg;
+        if r.tps_suspect { self.path = None; return Some(self.hold(deg).clamp(-c.max_v, c.max_v)); }
+        let off = target - deg;
+        // force stored against a stop would hold the plate back when it has to leave; friction turns round with it as well
+        if off.abs() > AWAY_DEG && off * self.integral_v < 0.0 { self.integral_v = 0.0; }
+        let path = self.path.unwrap_or(Motion { deg, speed: self.speed }).towards(target, c.accel, c.trail_ms);
+        self.path = Some(path);
+        let e = path.deg - deg;
         let back = c.back_v * self.speed;
         let limit = |v: f32| v.clamp(back - c.max_v, back + c.max_v).clamp(-r.battery_v, r.battery_v);
-        let pd = self.hold(deg) + c.kp * e - c.kd * self.speed;
+        let pd = self.hold(deg) + c.back_v * path.speed + c.kp * e + c.kd * (path.speed - self.speed);
         let v = pd + self.integral_v;
-        if e.abs() < NEAR_DEG && limit(v) == v {
+        if limit(v) == v {
             self.integral_v = (self.integral_v + c.ki * e * 1e-3).clamp(-MAX_INTEGRAL_V, MAX_INTEGRAL_V);
         }
         Some(limit(pd + self.integral_v))

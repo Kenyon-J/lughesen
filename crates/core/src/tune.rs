@@ -21,7 +21,7 @@ settings! {
 }
 
 /// How many settings there are.
-pub const SETTINGS: usize = 139;
+pub const SETTINGS: usize = 141;
 
 /// A tune, and what is known of where its values come from.
 pub type CarTune = Tuned<Tune, SETTINGS>;

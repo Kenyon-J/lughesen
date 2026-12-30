@@ -161,3 +161,8 @@ pub fn everywhere(clt: &[f64]) -> Vec<(&'static str, &'static str, f64)> {
 pub fn film_in_play(corner: &str, clt: f64) -> bool { corner == "typ" || clt > 45.0 }
 
 pub fn segment(at: f64, what: &str) -> String { format!("[[profile]]\nat = \"{at}s\"\n{what}\n") }
+
+/// Held at a speed, as a car in gear holds it; pedal and speed go in straight lines from one entry to the next.
+pub fn driven(points: &[(f64, f64, f64)]) -> String {
+    points.iter().map(|(at, rpm, p)| segment(*at, &format!("pedal = {p:.1}\nload = {{ mode = \"speed_hold\", rpm = {rpm:.1} }}"))).collect()
+}

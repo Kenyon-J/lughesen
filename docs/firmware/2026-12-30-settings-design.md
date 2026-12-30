@@ -79,7 +79,7 @@ A choice such as `load` has a place in a list and a word ("manifold pressure"). 
 
 ## 8. Results
 
-* 139 settings, each with a name of its own and an explanation; a test insists on both.
+* 141 settings, each with a name of its own and an explanation; a test insists on both.
 * Moving to them changed no engine behaviour: all 389 printed bench results are the same as before, digit for digit.
 
 ## 9. Not there yet

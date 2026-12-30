@@ -5,6 +5,9 @@ use crate::{facts::{EngineState, Facts}, film::{Film, FilmCal}, heat::{AtShutOff
 use lughesen_cal::{Switch, choice, settings};
 use lughesen_hal::OutputId;
 
+/// From this much of the torque on, the throttle opens the rest of its way.
+const NEARLY_ALL_PCT: f32 = 95.0;
+
 /// Gas constant of air, J/(kg K).
 const R_AIR: f32 = 287.05;
 /// Air pressure a car can meet, kPa. It changes no faster than this, s: a mountain road.
@@ -326,9 +329,10 @@ impl Controller {
 
     /// Throttle opening, %, that lets in the air for this torque at the present speed.
     pub fn throttle_pct(&self, air_pct: f32) -> f32 {
-        if air_pct >= 100.0 { return 100.0; }
-        let kpa = solve(|kpa| self.torque_pct(kpa), air_pct, 0.0, self.cal.full_kpa);
-        solve(|pct| self.estimate(self.facts.readings.rpm, pct), kpa, 0.0, 100.0)
+        let kpa = solve(|kpa| self.torque_pct(kpa), air_pct.min(NEARLY_ALL_PCT), 0.0, self.cal.full_kpa);
+        let enough = solve(|pct| self.estimate(self.facts.readings.rpm, pct), kpa, 0.0, 100.0);
+        // a slow engine gets all its air from a plate half open: the rest of the travel is spread over the last of the torque
+        enough + (100.0 - enough) * ((air_pct - NEARLY_ALL_PCT) / (100.0 - NEARLY_ALL_PCT)).clamp(0.0, 1.0)
     }
 
     /// How much the manifold pressure will have changed by the time the next fuel's air is in the cylinder. Zero in steady

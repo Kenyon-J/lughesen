@@ -4,11 +4,6 @@ use by_wire::*;
 
 fn pedal(points: &[(f64, f64)]) -> String { points.iter().map(|(at, p)| segment(*at, &format!("pedal = {p:.1}"))).collect() }
 
-/// Held at a speed, as a car in gear holds it; pedal and speed go in straight lines from one entry to the next.
-fn driven(points: &[(f64, f64, f64)]) -> String {
-    points.iter().map(|(at, rpm, p)| segment(*at, &format!("pedal = {p:.1}\nload = {{ mode = \"speed_hold\", rpm = {rpm:.1} }}"))).collect()
-}
-
 /// Coasting down in gear from 4500 to 1000 rpm: no fuel, and then fuel that burns from the first turns on, though the port
 /// walls have dried and must be wetted again.
 #[test]

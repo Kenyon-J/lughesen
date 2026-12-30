@@ -257,6 +257,10 @@ fn position(t: &ThrottleSpec, d: &EngineData) -> ThrottleCal {
     let volts = |nm: f64| (nm / (t.gear.typ * t.kt_nm_per_a.typ) * t.r_ohm.typ) as f32;
     let deg = std::f64::consts::PI / 180.0;
     let travel = 90.0 - d.air.throttle_closed_deg;
+    // the motor's rated current, through the least winding resistance
+    let max_v = 0.95 * t.max_current_a * t.r_ohm.min;
+    let inertia = t.j_kgm2.typ * if t.linked.is_some() { 2.0 } else { 1.0 };
+    let stalled = max_v / t.r_ohm.typ * t.kt_nm_per_a.typ * t.gear.typ / inertia / deg;
     ThrottleCal {
         deg_per_pct: (travel / 100.0) as f32,
         max_deg: travel.min(t.max_deg) as f32,
@@ -264,9 +268,10 @@ fn position(t: &ThrottleSpec, d: &EngineData) -> ThrottleCal {
         hold_open_v: (volts(t.preload_open_nm.typ), volts(t.k_open_nm_per_rad.typ * deg)),
         hold_close_v: (volts(t.preload_close_nm.typ), volts(t.k_close_nm_per_rad.typ * deg)),
         kp: (90.0 * deg) as f32, ki: (1000.0 * deg) as f32, kd: (1.6 * deg) as f32, speed_ms: 2.0,
+        // the rest is for springs, friction, a weak motor and a low battery
+        accel: (stalled / 3.0) as f32, trail_ms: 8.0,
         back_v: (t.kt_nm_per_a.typ * t.gear.typ * deg) as f32,
-        // the motor's rated current, through the least winding resistance
-        max_v: (0.95 * t.max_current_a * t.r_ohm.min) as f32,
+        max_v: max_v as f32,
     }
 }
 

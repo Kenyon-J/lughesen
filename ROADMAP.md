@@ -28,8 +28,9 @@ Status keys: `planned`, `in progress`, `done`. Each item names the hardware func
   newest valid slot in either ring wins, so a bank swap moves nothing; an update never erases tune sectors, and firmware on
   trial changes no stored tune. A safe base map compiled in; a dated SD copy on every burn; learned values in battery-backed
   RAM, flushed to flash at key-off. Layout described by a power-safe record, never hard-coded.
-- **Tuning interface:** TunerStudio / MegaSquirt serial protocol; the `.ini` is generated from the firmware's config
-  struct so they cannot drift.
+- **Tuning interface:** the firmware's own declarations are the master copy, and stored tunes and logs use our own format. The
+  `.ini` for tuning programs is one export of it, generated so the two cannot drift. Planned around LibreTune (GPL-3.0);
+  TunerStudio only with EFI Analytics' permission.
 - **Pin and timer configuration** is generated from the hardware pin allocation, never typed by hand.
 
 ## Now: building the structure
@@ -56,8 +57,8 @@ Then the fuelling, in the order of the review (`docs/firmware/2026-12-30-fuellin
 | 4a. Last changes of shape before the settings freeze (`docs/firmware/2026-12-30-fuelling-architecture.md`, section 6); CI | done on the bench |
 | 5a. Settings: declared once with unit, range, page, level and origin; every model can be switched off; the spark of best torque (`docs/firmware/2026-12-30-settings-design.md`) | done on the bench |
 | 5b. Why there is no fuel, or no spark; two logs: the latest of everything for gauges, and every input of every millisecond for replay, crank tooth times included (`docs/firmware/2026-12-30-status-and-logs-design.md`) | done on the bench; written to a card with 5c |
-| 5b′. Throttle controller: follows a moving target without lag or overshoot, and stores no force against a stop; then the last of the torque opens the plate gradually. Today it shakes with the pedal on the floor and the engine slow (same document, section 5) | next |
-| 5c. Storage, with choices kept by name and not by their place in a list; the generated `.ini`, the tuning link | planned |
+| 5b′. Throttle controller: the plate follows a path it can travel, stores no force against a stop, and the last of the torque opens it gradually (`docs/firmware/2026-12-30-throttle-design.md`) | done on the bench |
+| 5c. Storage, with choices kept by name and not by their place in a list; the generated `.ini`, the tuning link, tried against LibreTune | next |
 | 5d. For the first start: a spark held at a fixed angle, earlier or later than the table's and idle's, within the outer limits; single outputs tested, only while no crank tooth comes; both gone at key-off. Features that are only watched, and do not learn | planned |
 | 6. Closed-loop fuelling, with learned trims and a learned wall | planned |
 | 7. Throttle monitor, before any electronic throttle runs on an engine; also a limit on the opening at a start, which thin air can drive fully open; and how long the least air may hold up torque after the foot comes off (268 Nm after 0.5 s on the LS1 at 20 °C) | planned |
@@ -99,7 +100,7 @@ Open points, each with the step before which it must be settled:
 | ADC sample time per channel per the hardware report; manifold pressure at a fixed crank angle for individual throttles (runner pressure swings ~36 kPa per cycle at part load) | sensor acquisition | planned |
 | Safety gating: watchdog served only when every part reported in, in order; output enable; limp as a lower torque ceiling; fail-safe defaults | watchdog, output-enable chain | planned |
 | Shut-off path tested on every start, before the first spark; standing faults kept over a reset; limited resets per drive | the above, backup RAM | planned |
-| TunerStudio protocol + generated `.ini` | USB / serial | planned |
+| Tuning link + generated `.ini` (LibreTune) | USB / serial | planned |
 | Calibration storage and burn (see decisions) | internal flash, backup RAM | planned |
 | Bootloader and A/B update (SD + USB) | flash banks, SD | planned |
 
@@ -110,7 +111,7 @@ Open points, each with the step before which it must be settled:
 | Onboard wideband (LSU 4.9 behind an L9780) heater and pump control, Ri temperature loop. Bench: heater off until the engine runs, V_eff ≤ 2 V until the pipe is past the dew point, then 8.5 V + 0.4 V/s to the operating point (Bosch TPI §1.6); end the condensation phase from an exhaust-heat model, not a fixed time (at idle a fixed 60 s fails once the pipe needs a quarter of its estimated spread more heat than typical); close the heater loop on the temperature read from Ri through the Bosch curve, not on Ri itself (Ri is too flat when hot for a fixed gain); set the heater on-time under the target by the L9780's measurement freeze (keep ITPT/CBT/ISPT short); clean current only once warm, STGINRC after it applies; read λ from the SPI FV conversion; STGRC also sets in rich-to-lean steps, so confirm it with RCIMP1 | L9780 on SPI, heater output | planned |
 | Closed-loop fuelling (per bank where available) | wideband (+ CAN widebands) | planned |
 | Idle control (via DBW): torque reserve, so spark can add torque as well as remove it. Still to come: loads that announce themselves, trim kept over a restart | DBW, the structure above | done on the bench |
-| DBW position control: PID + feed-forward for the springs. One track each for pedal and throttle so far; not for a real engine before the monitor | DBW H-bridge, dual TPS, dual pedal | on the bench |
+| DBW position control: a path the plate can travel, PID + feed-forward for the springs. One track each for pedal and throttle so far; not for a real engine before the monitor | DBW H-bridge, dual TPS, dual pedal | on the bench |
 | DBW sensor disagreement response (TPS track vs track, pedal track vs track): throttle to limp within a bounded time; bench check to add with this item | DBW, dual TPS, dual pedal | planned |
 | DBW calibration: per-throttle-body defaults, auto-cal (end-stops, spring rest position), optional step-response auto-tune; **safety limits not tunable** (sensor disagreement, limp-home, max error cut-off) | DBW | planned |
 | DBW request-led transients: schedule wall-wetting enrichment with the throttle command, shape opening rate to what fuelling can follow, pre-set ignition for the new load, pre-empt boost | DBW | planned |
@@ -126,6 +127,7 @@ Open points, each with the step before which it must be settled:
 | Output fault reporting: open load / short to ground / short to battery per injector, ignition, aux and high-side output | output readback chain | planned |
 | Sensor-supply fault reporting | supply monitors | planned |
 | Plausibility checks (dual sensors, ranges) and fault codes | sensors | planned |
+| Wiring check: looks at all 16 analog inputs and says what each looks like, with the reason ("set as coolant, but follows the pedal"). Reports only, never reassigns | tuning link, connector pins in the generated pin file | planned |
 | Misfire detection from the crank: tooth errors learned while coasting, with the compression's own speeding and slowing taken out by a model, since coasting is not even either. Report first; no fuel shut off for a cylinder on it before it has proved itself | overrun cut, tooth times in the log | planned |
 | Cylinder balance at idle from the same signal: shown to the tuner, not trimmed by itself, because a trim hides a leaking valve or a bad injector | misfire detection | planned |
 | Modelled exhaust temperature: from air, mixture and how late the spark is against the best one; asks for a richer mixture through the arbiter ("richest wins"). Reads too cold until `best_spark` is filled in | closed-loop fuelling, `best_spark` | planned |
@@ -198,3 +200,4 @@ Open points, each with the step before which it must be settled:
 - 2026-12-30: a fuel cut has a depth, and the arbiter picks the cylinders; after coasting they get their fuel back one at a time.
 - 2026-12-30: ideas from production ECUs weighed. First misfire detection, then modelled exhaust temperature, and learned octane together with knock control.
 - 2026-12-30: the firmware says why there is no spark or no fuel, and remembers the last failed start; logged drives run again bit for bit on the bench. Flood clear goes by the pedal.
+- 2026-12-30: the throttle plate follows a path it can travel: less than half the lag, hardly any overshoot, and no more shaking with the pedal on the floor. Tuning is planned around LibreTune.

@@ -41,7 +41,7 @@ charge too ([design](2026-12-30-injector-design.md#2-least-air-that-burns)).
 
 ## 3. The electronic throttle
 
-Spring compensation plus PID on the plate angle, 1 kHz, limited by motor current. It finds the closed stop at key-on, because half
+Spring compensation plus PID on the plate angle, 1 kHz, limited by motor current; since 2026-12-30 along [a path the plate can travel](2026-12-30-throttle-design.md). It finds the closed stop at key-on, because half
 a degree is a large part of an idle's air.
 
 **A lost position** lets the motor go, and the springs take the plate to its limp angle. The firmware then *believes* that angle and
