@@ -232,3 +232,39 @@ fn bad_configurations_are_refused() {
     assert_eq!(bad(DecoderConfig { gaps_to_sync: 0, ..cfg() }), ConfigError::Limits);
     assert_eq!(bad(DecoderConfig { stall_ticks: u32::MAX, ..cfg() }), ConfigError::Limits);
 }
+
+pub fn trigger() -> TriggerCal {
+    TriggerCal { teeth: 36, missing: 1, edge: Edge::Falling, first_tooth_deg: 270.0, delay_us: 30.0,
+        cam: Switch::on(CamCal { wheel: CamWheel::OneTooth, edge: Edge::Rising, angle_deg: CAM, tol_deg: 30.0 }) }
+}
+
+#[test]
+fn the_wheel_settings_become_what_the_decoder_needs() {
+    assert_eq!(trigger().decoder(1_000_000), DecoderConfig { sensor_delay_ticks: 30, stall_ticks: 250_000, ..cfg() });
+    assert_eq!(trigger().decoder(240_000_000).sensor_delay_ticks, 7200);
+    assert_eq!(TriggerCal { cam: Switch::off(), ..trigger() }.decoder(1_000_000).cam, None);
+    assert_eq!((Edge::Rising.level(), Edge::Falling.level()), (Level::High, Level::Low));
+}
+
+/// Settings are checked in one place. What passes there must never be refused here.
+#[test]
+fn the_check_lets_through_exactly_the_wheels_that_can_be_decoded() {
+    use lughesen_cal::Group;
+    let mut good = 0;
+    for teeth in 0..=255 {
+        for missing in 0..=255 {
+            let t = TriggerCal { teeth, missing, ..trigger() };
+            let (ours, theirs) = (t.check().is_ok(), Decoder::new(t.decoder(100_000_000)).is_ok());
+            assert_eq!(ours, theirs, "{teeth}-{missing}");
+            good += ours as u32;
+        }
+    }
+    assert!(good > 5000, "{good}");
+    for (first_tooth_deg, angle_deg, tol_deg, delay_us) in [(0.0, 0.0, 1.0, 0.0), (720.0, 720.0, 179.0, 1000.0)] {
+        let t = TriggerCal { first_tooth_deg, delay_us, cam: Switch::on(CamCal { angle_deg, tol_deg, ..trigger().cam.with }), ..trigger() };
+        assert!(t.check().is_ok() && Decoder::new(t.decoder(1_000_000)).is_ok());
+    }
+    let named = |t: TriggerCal| t.check().unwrap_err().setting;
+    assert_eq!(named(TriggerCal { teeth: 8, missing: 5, ..trigger() }), "trigger.teeth");
+    assert_eq!(named(TriggerCal { cam: Switch::on(CamCal { tol_deg: 180.0, ..trigger().cam.with }), ..trigger() }), "trigger.cam.tol_deg");
+}

@@ -44,7 +44,7 @@ impl Rig {
         let cylinder = Cylinder { ign: ign(), inj: OutputId::find("INJ1_CMD").unwrap(), tdc_deg: 90.0 };
         Rig { hal: Hal::default(), capture: Capture::new(ends.edge),
             planner: Planner::new(PlannerConfig { decoder, scheduler, turn: crate::turn::TurnConfig { window_deg: 120.0, map: None, sensor_supply: lughesen_hal::AnalogId(0) } }, &[cylinder], ends.angle).unwrap(),
-            pipeline: Pipeline::new(PipelineConfig { sensors: crate::sensors::tests::cfg(),
+            pipeline: Pipeline::new(PipelineConfig { inputs: crate::sensors::tests::inputs(),
                 tune: crate::tune::Tune { features: features(), ..crate::tune::tests::tune() }, kept: None, kick_every: 5 }, ends.control).unwrap(),
             us_per_deg: 1e6 / (6.0 * rpm), teeth: 0, cams: 0 }
     }

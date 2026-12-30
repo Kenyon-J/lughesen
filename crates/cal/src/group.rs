@@ -46,12 +46,13 @@ pub fn find(group: &impl Group, name: &str) -> Option<(usize, &'static Meta)> {
 ///         pub most_s: f32 ["s", 0.0..=600.0],
 ///     }
 ///     rules(s) {
-///         s.fuel.y[0] >= s.fuel.y[7] => "warm_up.fuel" is "less for a cold engine than for a warm one",
+///         s.fuel.y[0] >= s.fuel.y[7] => fuel is "less for a cold engine than for a warm one",
 ///     }
 /// }
 /// ```
 /// In brackets: unit, range, the units of the axes, and after the semicolon who it is for ([`crate::Level`]). A field without
-/// brackets is itself a group, or one behind a switch. `rules`: what no single range can say.
+/// brackets is itself a group, or one behind a switch. `rules`: what no single range can say, and which field is to blame (or, in
+/// quotes, the full name of a setting in a group further down).
 #[macro_export]
 macro_rules! settings {
     (
@@ -59,7 +60,7 @@ macro_rules! settings {
         $vis:vis struct $group:ident in $prefix:literal on $page:ident {
             $($(#[doc = $help:literal])* $fvis:vis $field:ident: $type:ty $([$($meta:tt)*])?),* $(,)?
         }
-        $(rules($s:ident) { $($ok:expr => $culprit:literal is $why:literal),* $(,)? })?
+        $(rules($s:ident) { $($ok:expr => $culprit:tt is $why:literal),* $(,)? })?
     ) => {
         $(#[doc = $about])*
         #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -77,7 +78,7 @@ macro_rules! settings {
             }
             fn check(&self) -> Result<(), $crate::Problem> {
                 $($crate::settings!(@check self $field $([$($meta)*])?);)*
-                $(let $s = self; $(let fine: bool = $ok; if !fine { return Err($crate::Problem { setting: $culprit, why: $why }); })*)?
+                $(let $s = self; $(let fine: bool = $ok; if !fine { return Err($crate::Problem { setting: $crate::settings!(@name $culprit), why: $why }); })*)?
                 Ok(())
             }
         }
@@ -98,6 +99,9 @@ macro_rules! settings {
         }
     };
     (@meta $prefix:literal $page:ident $field:ident [$($help:literal)*]) => {};
+
+    (@name $name:literal) => { $name };
+    (@name $field:ident) => { Self::$field().name };
 
     (@each $f:ident $self:ident $field:ident [$($meta:tt)*]) => { $f(Self::$field(), &$self.$field) };
     (@each $f:ident $self:ident $field:ident) => { $crate::Group::each(&$self.$field, $f) };

@@ -27,13 +27,14 @@ settings! {
         to_rpm: f32 ["rpm", 0.0..=900.0],
         volts: (f32, f32) ["V", 0.0..=5.0],
         banks: [u8; 4] ["", 0.0..=1.0],
+        angles: [f32; 2] ["°", 0.0..=720.0],
     }
-    rules(s) { s.to_rpm > s.from_rpm => "to_rpm" is "is not above from_rpm" }
+    rules(s) { s.to_rpm > s.from_rpm => to_rpm is "is not above from_rpm" }
 }
 
 fn good() -> Engine {
     Engine { cylinders: 6, fuel: Fuel::Ethanol, ve: Table { x: [0.0, 1.0], y: [0.0, 1.0, 2.0], z: [[1.0, 1.1], [1.2, 1.3], [1.4, 1.5]] },
-        film: Switch::on(Film { stick: Curve { x: [0.0, 90.0], y: [0.5, 0.1] }, gone_s: None }), from_rpm: 200.0, to_rpm: 400.0, volts: (1.0, 2.0), banks: [0, 1, 0, 1] }
+        film: Switch::on(Film { stick: Curve { x: [0.0, 90.0], y: [0.5, 0.1] }, gone_s: None }), from_rpm: 200.0, to_rpm: 400.0, volts: (1.0, 2.0), banks: [0, 1, 0, 1], angles: [0.0, 90.0] }
 }
 
 fn names(g: &impl Group) -> Vec<&'static str> {
@@ -44,7 +45,7 @@ fn names(g: &impl Group) -> Vec<&'static str> {
 
 #[test]
 fn one_declaration_tells_everything() {
-    assert_eq!(names(&good()), ["cylinders", "fuel", "ve", "film.on", "film.stick", "film.gone_s", "from_rpm", "to_rpm", "volts", "banks"]);
+    assert_eq!(names(&good()), ["cylinders", "fuel", "ve", "film.on", "film.stick", "film.gone_s", "from_rpm", "to_rpm", "volts", "banks", "angles"]);
     let m = Engine::cylinders();
     assert_eq!((m.help(), m.level, m.standing, m.page), ("How many there are.", Level::Setup, true, Page::Engine));
     let m = Film::stick();
@@ -67,6 +68,7 @@ fn a_bad_setting_is_named() {
         (|e| e.film.with.gone_s = Some(0.0), "film.gone_s is out of range"),
         (|e| e.volts.1 = 6.0, "volts is out of range"),
         (|e| e.banks[3] = 2, "banks is out of range"),
+        (|e| e.angles[1] = f32::NAN, "angles is out of range"),
         (|e| e.from_rpm = 400.0, "to_rpm is not above from_rpm"),
     ] { assert_eq!(bad(change).as_deref(), Some(said)); }
 }
@@ -79,7 +81,7 @@ fn what_is_switched_off_keeps_its_values() {
     assert!(e.check().is_err());
     e.film.on = false;
     assert_eq!((e.check(), e.film.get()), (Ok(()), None));
-    assert_eq!((e.film.with.stick.y[0], names(&e).len()), (7.0, 10));
+    assert_eq!((e.film.with.stick.y[0], names(&e).len()), (7.0, 11));
 }
 
 /// Read cell by cell and written into another, it is the same: what storage and the tuning link rest on.
@@ -101,9 +103,9 @@ fn cells_carry_all_there_is() {
 
 #[test]
 fn a_cell_refuses_what_it_cannot_hold() {
-    let mut t: Tuned<Engine, 10> = Tuned::new(good());
+    let mut t: Tuned<Engine, 11> = Tuned::new(good());
     for (name, v) in [("cylinders", 2.5), ("cylinders", -1.0), ("cylinders", 256.0), ("fuel", 2.0), ("fuel", 0.5), ("film.on", 2.0), ("ve", f32::NAN), ("from_rpm", f32::INFINITY),
-        ("film.gone_s", f32::NAN), ("banks", 0.5), ("volts", f32::NAN)] {
+        ("film.gone_s", f32::NAN), ("banks", 0.5), ("angles", f32::NAN), ("volts", f32::NAN)] {
         assert_eq!(t.edit(name, 0, v).err().map(|p| p.setting), Some(name), "{v}");
         assert_eq!(t.origin(name), Some(Origin::Base));
     }
@@ -113,8 +115,8 @@ fn a_cell_refuses_what_it_cannot_hold() {
 
 #[test]
 fn it_is_known_what_is_still_an_estimate() {
-    let mut t: Tuned<Engine, 10> = Tuned::new(good());
-    let origins = |t: &Tuned<Engine, 10>| ["ve", "film.stick", "from_rpm"].map(|n| t.origin(n).unwrap());
+    let mut t: Tuned<Engine, 11> = Tuned::new(good());
+    let origins = |t: &Tuned<Engine, 11>| ["ve", "film.stick", "from_rpm"].map(|n| t.origin(n).unwrap());
     t.edit("ve", 5, 0.9).unwrap();
     assert_eq!(t.settings().ve.z[0][0], 0.9);
     t.edit("from_rpm", 0, 200.0).unwrap(); // as it was

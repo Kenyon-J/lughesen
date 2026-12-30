@@ -17,7 +17,7 @@ pub fn cal() -> Calibration {
     let mut map_estimate = flat(500.0, 600.0, 0.0, 9.0, 40.0);
     map_estimate.z[11] = [98.0; 12];
     Calibration {
-        displacement_cc: 500.0, cylinders: 4, banks: [0; MAX_CYLINDERS], full_kpa: 101.3, stoich_afr: 14.7, load: LoadSource::ManifoldPressure, fallback_tps_pct: 1.0,
+        displacement_cc: 500.0, cylinders: 4, firing_order: [1, 3, 4, 2, 0, 0, 0, 0], tdc_deg: [0.0, 180.0, 360.0, 540.0, 0.0, 0.0, 0.0, 0.0], banks: [0; MAX_CYLINDERS], wired: Wired::ByFiringOrder, full_kpa: 101.3, stoich_afr: 14.7, load: LoadSource::ManifoldPressure, fallback_tps_pct: 1.0,
         ve: flat(500.0, 500.0, 20.0, 6.0, 0.8), lambda: flat(500.0, 900.0, 20.0, 12.0, 1.0), advance, map_estimate,
         late_spark: Curve { x: [0.0, 6.0, 12.0, 18.0, 24.0, 30.0], y: [1.0, 0.99, 0.95, 0.9, 0.8, 0.7] },
         coolant_share: Curve { x: [0.0, 5.0, 10.0, 20.0, 50.0, 100.0], y: [0.25; 6] }, manifold_l: 2.0, ivc_btdc_deg: 120.0,
@@ -153,6 +153,14 @@ fn bad_calibrations_are_refused() {
     assert_eq!(bad(|k| k.injector.flow_mg_ms = 0.0), Some("injector.flow_mg_ms"));
     assert_eq!(bad(|k| k.banks[1] = 2), Some("banks"));
     assert_eq!(bad(|k| k.cylinders = 9), Some("cylinders"));
+    for order in [[1, 3, 4, 4], [1, 3, 5, 2], [1, 3, 4, 0], [0, 1, 3, 4]] {
+        let mut k = cal();
+        k.firing_order[..4].copy_from_slice(&order);
+        assert_eq!(k.check().unwrap_err().to_string(), "firing_order does not name each cylinder once", "{order:?}");
+    }
+    assert_eq!(bad(|k| k.firing_order[4] = 5), Some("firing_order"));
+    assert_eq!(bad(|k| k.tdc_deg[2] = 180.0), Some("tdc_deg"));
+    assert_eq!(bad(|k| k.tdc_deg[0] = 10.0), Some("tdc_deg"));
     assert_eq!(bad(|k| k.full_kpa = 0.0), Some("full_kpa"));
     assert_eq!(bad(|k| k.inj_end_btdc_deg.y[7] = 100.0), Some("inj_end_btdc_deg"));
     assert_eq!(bad(|k| k.richest = 0.4), Some("richest"));
@@ -466,4 +474,19 @@ fn every_model_can_be_switched_off() {
     // the model behind it still stands in for a lost sensor
     let mut c = Controller::new(Calibration { look_ahead: false, ..cal() }, None);
     close(hold(&mut c, Readings { map_kpa: None, tps_pct: Some(99.0), ..warm() }, 10).map_kpa, 98.0);
+}
+
+/// An LS1: fires 1-8-7-2-6-5-4-3, even numbers on the second bank.
+#[test]
+fn every_cylinder_gets_the_outputs_it_is_wired_to() {
+    let ls1 = Calibration { cylinders: 8, firing_order: [1, 8, 7, 2, 6, 5, 4, 3], tdc_deg: core::array::from_fn(|i| 90.0 * i as f32), banks: [0, 1, 0, 1, 0, 1, 0, 1], ..cal() };
+    assert_eq!(ls1.check(), Ok(()));
+    let (ign, inj): (Vec<_>, Vec<_>) = (0..8).map(|i| (OutputId(i), OutputId(10 + i))).unzip();
+    let wired = |wired| { let k = Calibration { wired, ..ls1 }; (0..8).map(|i| { let c = k.cylinder(i, &ign, &inj).unwrap(); (c.ign.0, c.inj.0 - 10, c.tdc_deg) }).collect::<Vec<_>>() };
+    assert_eq!(wired(Wired::ByFiringOrder)[..3], [(0, 0, 0.0), (1, 1, 90.0), (2, 2, 180.0)]);
+    assert_eq!(wired(Wired::ByCylinder)[..3], [(0, 0, 0.0), (7, 7, 90.0), (6, 6, 180.0)]);
+    assert_eq!(ls1.banks_in_order(), [0, 1, 0, 1, 1, 0, 1, 0]);
+    assert_eq!(Controller::new(ls1, None).offer().cut_order, cut_order(&[0, 1, 0, 1, 1, 0, 1, 0], 8), "a cut takes from both banks as they fire");
+    assert!(ls1.cylinder(8, &ign, &inj).is_none() && ls1.cylinder(7, &ign[..7], &inj).is_none(), "no such cylinder, no such output");
+    assert!(cal().cylinder(4, &ign, &inj).is_none());
 }

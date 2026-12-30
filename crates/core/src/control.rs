@@ -1,8 +1,9 @@
 //! The engine by its tables: what the readings mean (`judge`), what the tables want (`propose`), and the pulses that give
 //! it (`plan`). The pipeline calls them in that order.
 //! Design: docs/firmware/2026-12-29-tables-design.md.
-use crate::{facts::{EngineState, Facts}, film::{Film, FilmCal}, heat::{AtShutOff, Heat, HeatCal}, injector::{Injector, Pulse}, request::{Offer, cut_order}, scheduler::{MAX_CYLINDERS, Plan}, sensors::Readings, table::{Curve, Table, solve}};
+use crate::{facts::{EngineState, Facts}, film::{Film, FilmCal}, heat::{AtShutOff, Heat, HeatCal}, injector::{Injector, Pulse}, request::{Offer, cut_order}, scheduler::{Cylinder, MAX_CYLINDERS, Plan}, sensors::Readings, table::{Curve, Table, solve}};
 use lughesen_cal::{Switch, choice, settings};
+use lughesen_hal::OutputId;
 
 /// Gas constant of air, J/(kg K).
 const R_AIR: f32 = 287.05;
@@ -29,6 +30,16 @@ pub enum LoadSource {
 
 choice!(LoadSource { ManifoldPressure = "manifold pressure", Throttle = "throttle" });
 
+/// Where the harness takes the injector and ignition outputs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Wired {
+    #[default]
+    ByFiringOrder,
+    ByCylinder,
+}
+
+choice!(Wired { ByFiringOrder = "output 1 to the cylinder that fires first", ByCylinder = "output 1 to cylinder 1" });
+
 settings! {
     /// The spark of best torque, where knock keeps the engine from using it. Off: the spark table is that spark everywhere.
     pub struct BestSpark in "best_spark." on Spark {
@@ -44,8 +55,14 @@ settings! {
         pub displacement_cc: f32 ["cc", 20.0..=2000.0; setup],
         /// How many there are.
         pub cylinders: u8 ["", 1.0..=8.0; setup],
-        /// The cylinder bank of each firing position, 0 or 1: a cut takes from both alike.
+        /// Numbers of the cylinders in the order in which they fire. 0 after the last.
+        pub firing_order: [u8; MAX_CYLINDERS] ["", 0.0..=8.0; setup],
+        /// Compression TDC of each, in firing order, after that of the first. Not evenly spaced on some V engines.
+        pub tdc_deg: [f32; MAX_CYLINDERS] ["°", 0.0..=719.0; setup],
+        /// Bank of cylinder 1, of cylinder 2 and so on, 0 or 1: a cut takes from both alike.
         pub banks: [u8; MAX_CYLINDERS] ["", 0.0..=1.0; setup],
+        /// Which cylinder the first injector and ignition outputs go to, and so on.
+        pub wired: Wired ["", 0.0..=1.0; setup],
         /// Manifold pressure of full torque, kPa. Every torque in % is a share of what the engine makes on it.
         pub full_kpa: f32 ["kPa", 80.0..=400.0; setup],
         /// Mass of air that burns one of fuel: 14.7 for petrol.
@@ -100,11 +117,33 @@ settings! {
         pub flood_clear_pct: f32 ["%", 1.0..=101.0],
     }
     rules(s) {
-        s.late_spark.x[0] == 0.0 && s.late_spark.y[0] == 1.0 => "late_spark" is "does not begin with all the torque at 0°",
-        s.late_spark.y.windows(2).all(|w| w[0] >= w[1]) => "late_spark" is "rises",
-        s.late_spark.y[5] > 0.0 => "late_spark" is "leaves no torque at all",
-        s.inj_end_btdc_deg.y.iter().all(|end| *end >= s.ivc_btdc_deg) => "inj_end_btdc_deg" is "is later than the intake valve closes",
-        s.run_rpm > s.crank_rpm => "run_rpm" is "is not above crank_rpm",
+        s.fires_each_once() => firing_order is "does not name each cylinder once",
+        s.tdc_deg[0] == 0.0 => tdc_deg is "does not begin at 0°",
+        s.tdc_deg.iter().zip(&s.tdc_deg[1..]).take(s.cylinders as usize - 1).all(|(a, b)| a < b) => tdc_deg is "does not rise",
+        s.late_spark.x[0] == 0.0 && s.late_spark.y[0] == 1.0 => late_spark is "does not begin with all the torque at 0°",
+        s.late_spark.y.windows(2).all(|w| w[0] >= w[1]) => late_spark is "rises",
+        s.late_spark.y[5] > 0.0 => late_spark is "leaves no torque at all",
+        s.inj_end_btdc_deg.y.iter().all(|end| *end >= s.ivc_btdc_deg) => inj_end_btdc_deg is "is later than the intake valve closes",
+        s.run_rpm > s.crank_rpm => run_rpm is "is not above crank_rpm",
+    }
+}
+
+impl Calibration {
+    fn fires_each_once(&self) -> bool {
+        let n = (self.cylinders as usize).min(MAX_CYLINDERS);
+        (1..=n as u8).all(|c| self.firing_order[..n].contains(&c)) && self.firing_order[n..].iter().all(|c| *c == 0)
+    }
+
+    /// The cylinder in firing position `i`, from 0, on the outputs that its injector and its coil are wired to.
+    pub fn cylinder(&self, i: usize, ign: &[OutputId], inj: &[OutputId]) -> Option<Cylinder> {
+        if i >= self.cylinders as usize { return None; }
+        let output = match self.wired { Wired::ByFiringOrder => i, Wired::ByCylinder => (*self.firing_order.get(i)? as usize).checked_sub(1)? };
+        Some(Cylinder { ign: *ign.get(output)?, inj: *inj.get(output)?, tdc_deg: *self.tdc_deg.get(i)? })
+    }
+
+    /// The bank of each firing position.
+    fn banks_in_order(&self) -> [u8; MAX_CYLINDERS] {
+        self.firing_order.map(|c| (c as usize).checked_sub(1).and_then(|c| self.banks.get(c)).copied().unwrap_or(0))
     }
 }
 
@@ -148,7 +187,7 @@ impl Controller {
     /// `kept`: what `at_shut_off` gave when this engine last stopped, if that was before the power went.
     /// `cal` has been checked.
     pub fn new(cal: Calibration, kept: Option<AtShutOff>) -> Self {
-        Controller { cut_order: cut_order(&cal.banks, cal.cylinders), film: cal.film.get().map(|f| Film::new(*f)), heat: cal.heat.get().map(|h| Heat::new(*h, kept)), battery_v: 0.0, cycle_s: 1.0, cal, facts: Facts::default(), now: Demand::default(), still_ms: 0, baro_kpa: 101.3, map_over_baro: 0.0, model_kpa: None, past_rpm: None }
+        Controller { cut_order: cut_order(&cal.banks_in_order(), cal.cylinders), film: cal.film.get().map(|f| Film::new(*f)), heat: cal.heat.get().map(|h| Heat::new(*h, kept)), battery_v: 0.0, cycle_s: 1.0, cal, facts: Facts::default(), now: Demand::default(), still_ms: 0, baro_kpa: 101.3, map_over_baro: 0.0, model_kpa: None, past_rpm: None }
     }
 
     fn estimate(&self, rpm: f32, tps_pct: f32) -> f32 { self.cal.map_estimate.at(rpm, tps_pct) * self.baro_kpa / 101.3 }

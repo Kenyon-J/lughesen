@@ -3,7 +3,7 @@
 //! wideband driver.
 use crate::boardfile::Board;
 use lughesen_board::{self as lb, Level};
-use lughesen_core::{capture::Capture, decoder::{CamConfig, Decoder, DecoderConfig}, pipeline::{Pipeline, PipelineConfig},
+use lughesen_core::{capture::Capture, cal::Switch, decoder::{CamCal, CamWheel, Decoder, Edge, TriggerCal}, pipeline::{Pipeline, PipelineConfig},
     planner::{Planner, PlannerConfig}, scheduler::{Cylinder, MAX_CYLINDERS, Plan, Scheduler, SchedulerConfig}, turn::TurnConfig,
     wires::Wires};
 use lughesen_hal::*;
@@ -54,6 +54,9 @@ pub struct KnockStub {
     pub channels: Vec<(String, Vec<u32>)>,
 }
 
+/// Sensor tolerance of the cam pulse.
+const CAM_TOL_DEG: f32 = 30.0;
+
 impl Default for StubConfig {
     fn default() -> Self {
         StubConfig { cylinders: 8, teeth: 36, missing: 1, advance_deg: 10.0, dwell_us: 3000.0, inj_us: 3000.0, ign_delay_us: 0.0,
@@ -67,6 +70,15 @@ impl StubConfig {
     pub fn for_plant(p: &crate::model::PlantInfo) -> Self {
         StubConfig { cylinders: p.cylinders, teeth: p.teeth, missing: p.missing, tdc_deg: p.tdc_deg.clone(),
             rev0_tooth_deg: p.rev0_tooth_deg, cam_deg: p.cam_deg, firing_order: p.firing_order.clone(), tune: p.tune.clone(), ..Default::default() }
+    }
+
+    /// The wheels as the firmware is told of them.
+    pub fn trigger(&self) -> TriggerCal {
+        let edge = if self.crank_falling { 180.0 / self.teeth as f64 } else { 0.0 };
+        let angle = |deg: f64| deg.rem_euclid(720.0) as f32;
+        TriggerCal { teeth: self.teeth as u8, missing: self.missing as u8, edge: if self.crank_falling { Edge::Falling } else { Edge::Rising },
+            first_tooth_deg: angle(self.rev0_tooth_deg + edge), delay_us: self.crank_delay_us as f32,
+            cam: Switch::on(CamCal { wheel: CamWheel::OneTooth, edge: Edge::Rising, angle_deg: angle(self.cam_deg), tol_deg: CAM_TOL_DEG }) }
     }
 }
 
@@ -148,8 +160,6 @@ impl StubFirmware {
         }
     }
 
-    fn pitch(&self) -> f64 { 360.0 / self.cfg.teeth as f64 }
-
     fn tdc(&self, cyl: usize) -> f64 { self.cfg.tdc_deg[cyl] }
 
     /// The crank decoder, once `init` has run.
@@ -184,18 +194,13 @@ impl<H: Hal> Firmware<H> for StubFirmware {
     fn init(&mut self, hal: &mut H) {
         if self.cfg.teeth > 0 {
             let hz = hal.tick_hz();
-            let edge = if self.cfg.crank_falling { self.pitch() / 2.0 } else { 0.0 };
-            let decoder = DecoderConfig {
-                teeth: self.cfg.teeth as u16,
-                missing: self.cfg.missing as u16,
-                first_tooth_deg: (self.cfg.rev0_tooth_deg + edge) as f32,
-                cam: Some(CamConfig { angle_deg: self.cfg.cam_deg as f32, tol_deg: 30.0 }),
-                gaps_to_sync: 2,
-                sensor_delay_ticks: (self.cfg.crank_delay_us * 1e-6 * hz as f64).round() as u32,
-                stall_ticks: hz / 4,
-            };
+            let trigger = self.cfg.trigger();
+            let decoder = trigger.decoder(hz);
             let ticks = |us: f64| (us * 1e-6 * hz as f64).round() as u32;
-            let cyl: Vec<Cylinder> = (0..self.cfg.cylinders).map(|i| Cylinder { ign: self.ign[i], inj: self.inj[i], tdc_deg: self.tdc(i) as f32 }).collect();
+            let cyl: Vec<Cylinder> = (0..self.cfg.cylinders).map(|i| match &self.cfg.tune {
+                Some(t) => t.settings.engine.cylinder(i, &self.ign, &self.inj).expect("an output for every cylinder"),
+                None => Cylinder { ign: self.ign[i], inj: self.inj[i], tdc_deg: self.tdc(i) as f32 },
+            }).collect();
             let scheduler = SchedulerConfig {
                 slots: lb::TIMERS.iter().filter(|t| t.role == lb::TimerRole::CompareSlot).count() as u8,
                 ign_delay_ticks: ticks(self.cfg.ign_delay_us),
@@ -203,12 +208,12 @@ impl<H: Hal> Firmware<H> for StubFirmware {
                 max_dwell_ticks: ticks(7500.0),
                 max_duty: 0.85,
             };
-            let turn = self.cfg.tune.as_ref().map_or(TurnConfig { window_deg: 720.0, map: None, sensor_supply: supply_channel() }, |t| t.sensors.turn());
+            let turn = self.cfg.tune.as_ref().map_or(TurnConfig { window_deg: 720.0, map: None, sensor_supply: supply_channel() }, |t| t.settings.sensors.turn(&t.inputs, t.settings.engine.cylinders));
             // one firmware per run, for the length of the run
             let ends = Box::leak(Box::<Wires>::default()).split();
             let kick_every = self.cfg.kick_every_ms as u8;
             let pipeline = if let Some(t) = &self.cfg.tune {
-                Some(Pipeline::new(PipelineConfig { sensors: t.sensors, tune: t.settings, kept: t.kept, kick_every }, ends.control).expect("a calibration the core accepts"))
+                Some(Pipeline::new(PipelineConfig { inputs: t.inputs, tune: lughesen_core::tune::Tune { trigger, ..t.settings }, kept: t.kept, kick_every }, ends.control).expect("a calibration the core accepts"))
             } else {
                 let (_, mut plan) = ends.control;
                 plan.write([Plan { advance_deg: self.cfg.advance_deg as f32, dwell_ticks: ticks(self.cfg.dwell_us),
@@ -232,7 +237,7 @@ impl<H: Hal> Firmware<H> for StubFirmware {
     }
 
     fn on_input_edge(&mut self, hal: &mut H, input: InputId, at: Ticks, level: Level) {
-        if Some(input) == self.crank && (level == Level::Low) == self.cfg.crank_falling {
+        if Some(input) == self.crank && level == self.cfg.trigger().edge.level() {
             self.on_tooth(hal, at);
         } else if Some(input) == self.cam && level == Level::High {
             self.edge(hal, |c| c.cam(at));

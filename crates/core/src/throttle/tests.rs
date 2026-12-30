@@ -1,6 +1,6 @@
 use super::*;
 
-fn cal() -> ThrottleCal {
+pub fn cal() -> ThrottleCal {
     ThrottleCal { deg_per_pct: 0.83, max_deg: 83.0, limp_deg: 7.0, hold_open_v: (0.85, 0.007), hold_close_v: (0.5, 0.018), kp: 1.57, ki: 17.5, kd: 0.028,
         speed_ms: 2.0, back_v: 0.0072, max_v: 11.0 }
 }

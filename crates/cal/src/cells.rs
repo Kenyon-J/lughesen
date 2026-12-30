@@ -4,7 +4,8 @@ use crate::{Meta, table::{Curve, Table}};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shape {
     Number,
-    /// One of these, by its place.
+    /// One of these, by its place in this firmware. The words are permanent, like names: tunes are stored by them, because the
+    /// places move when a word is added.
     Choice(&'static [&'static str]),
     List(usize),
     /// The axis, then the values.
@@ -86,6 +87,12 @@ impl<const N: usize> Cells for [u8; N] {
     fn set(&mut self, cell: usize, v: f32) -> bool { self.get_mut(cell).zip(whole(v)).map(|(c, n)| *c = n).is_some() }
 }
 
+impl<const N: usize> Cells for [f32; N] {
+    fn shape(&self) -> Shape { Shape::List(N) }
+    fn get(&self, cell: usize) -> Option<f32> { self.as_slice().get(cell).copied() }
+    fn set(&mut self, cell: usize, v: f32) -> bool { put(self.get_mut(cell), v) }
+}
+
 impl Cells for (f32, f32) {
     fn shape(&self) -> Shape { Shape::List(2) }
     fn get(&self, cell: usize) -> Option<f32> { [self.0, self.1].as_slice().get(cell).copied() }
@@ -121,7 +128,7 @@ impl<T> Switch<T> {
     pub fn get(&self) -> Option<&T> { self.on.then_some(&self.with) }
 }
 
-/// A setting that is one of a few words.
+/// A setting that is one of a few words. A word that changes its meaning gets a new one.
 #[macro_export]
 macro_rules! choice {
     ($type:ident { $($variant:ident = $label:literal),* $(,)? }) => {

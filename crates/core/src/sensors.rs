@@ -1,6 +1,7 @@
 //! Analog sensors: raw conversions to physical values, wiring faults and what is used instead.
 //! Design: docs/firmware/2026-12-29-tables-design.md.
-use crate::turn::{Turn, TurnConfig};
+use crate::{table::Curve, turn::{Turn, TurnConfig}};
+use lughesen_cal::{Problem, Switch, choice, settings};
 use lughesen_hal::{Adc, AnalogId, Note, Telemetry};
 
 /// Ticks of 1 ms an input must be out of range before it is reported, and in range before it is trusted again.
@@ -40,10 +41,10 @@ pub const NTC_POINTS: usize = 24;
 
 /// What a sensor does. Voltages are given for a 5 V sensor supply, which these sensors follow.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Transfer {
+enum Transfer {
     Linear { min: f32, at_min_v: f32, max: f32, at_max_v: f32 },
-    /// (degC, ohm), temperature rising. Unused points at the end repeat the last one.
-    Thermistor([(f32, f32); NTC_POINTS]),
+    /// Ohm by degC.
+    Thermistor(Curve<NTC_POINTS>),
 }
 
 impl Transfer {
@@ -56,15 +57,146 @@ impl Transfer {
     }
 }
 
+/// What a tuner tells of a sensor whose voltage goes straight with what it measures. A macro, because every setting has a name of
+/// its own.
+macro_rules! straight_sensor {
+    ($(#[doc = $about:literal])* $name:ident in $prefix:literal, $unit:literal, $range:expr) => {
+        settings! {
+            $(#[doc = $about])*
+            pub struct $name in $prefix on Sensors {
+                /// What it measures at `low_v`.
+                pub low: f32 [$unit, $range; setup],
+                /// With a 5 V supply, which these sensors follow.
+                pub low_v: f32 ["V", 0.0..=5.0; setup],
+                /// What it measures at `high_v`.
+                pub high: f32 [$unit, $range; setup],
+                /// Below `low_v` for a sensor whose voltage falls.
+                pub high_v: f32 ["V", 0.0..=5.0; setup],
+                /// Outside these two voltages the wiring is faulty.
+                pub valid_v: (f32, f32) ["V", 0.0..=5.0; setup],
+                /// Smoothing, as a time constant. 0: none.
+                pub smooth_ms: f32 ["ms", 0.0..=1000.0; expert],
+            }
+            rules(s) {
+                s.high > s.low => high is "is not above low",
+                s.high_v != s.low_v => high_v is "is the same as low_v",
+                s.valid_v.1 > s.valid_v.0 => valid_v is "leaves nothing valid",
+            }
+        }
+
+        impl $name {
+            fn on(&self, input: AnalogInput) -> SensorConfig {
+                SensorConfig { input, valid: self.valid_v, smooth_ms: self.smooth_ms,
+                    transfer: Transfer::Linear { min: self.low, at_min_v: self.low_v, max: self.high, at_max_v: self.high_v } }
+            }
+        }
+    };
+}
+
+/// The same for a thermistor.
+macro_rules! thermistor {
+    ($(#[doc = $about:literal])* $name:ident in $prefix:literal) => {
+        settings! {
+            $(#[doc = $about])*
+            pub struct $name in $prefix on Sensors {
+                /// Its resistance by temperature, from the data sheet. Between the points it follows the law of thermistors.
+                pub ohm: Curve<NTC_POINTS> ["Ω", 0.1..=1e7, by "°C"; setup],
+                /// Outside these two temperatures the wiring is faulty.
+                pub valid_c: (f32, f32) ["°C", -100.0..=300.0; setup],
+                /// Smoothing, as a time constant. 0: none.
+                pub smooth_ms: f32 ["ms", 0.0..=1000.0; expert],
+            }
+            rules(s) {
+                s.ohm.x[0] > -273.0 => ohm is "goes below absolute zero",
+                s.ohm.y.windows(2).all(|w| w[1] < w[0]) => ohm is "does not fall with temperature",
+                s.valid_c.1 > s.valid_c.0 => valid_c is "leaves nothing valid",
+            }
+        }
+
+        impl $name {
+            fn on(&self, input: AnalogInput) -> SensorConfig {
+                SensorConfig { input, valid: self.valid_c, smooth_ms: self.smooth_ms, transfer: Transfer::Thermistor(self.ohm) }
+            }
+        }
+    };
+}
+
+straight_sensor!(
+    /// Manifold pressure sensor.
+    MapSensor in "map.", "kPa", -100.0..=1000.0);
+straight_sensor!(
+    /// Throttle position sensor.
+    TpsSensor in "tps.", "%", -100.0..=200.0);
+straight_sensor!(
+    /// Accelerator pedal sensor.
+    PedalSensor in "pedal.", "%", -100.0..=200.0);
+thermistor!(
+    /// Coolant temperature sensor.
+    CltSensor in "clt.");
+thermistor!(
+    /// Intake air temperature sensor.
+    IatSensor in "iat.");
+
+/// Whose pressure the manifold sensor sees.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MapPlace {
+    #[default]
+    /// Averaged over one firing interval.
+    Plenum,
+    /// Averaged over the whole cycle.
+    Runner,
+}
+choice!(MapPlace { Plenum = "all cylinders", Runner = "one cylinder" });
+
+settings! {
+    /// What is fitted to the engine.
+    pub struct SensorsCal in "" on Sensors {
+        pub map: Switch<MapSensor>,
+        /// How many cylinders draw from where manifold pressure is taken: all from a common plenum, one from its own throttle.
+        pub map_place: MapPlace ["", 0.0..=1.0; setup],
+        pub tps: Switch<TpsSensor>,
+        pub pedal: Switch<PedalSensor>,
+        pub clt: Switch<CltSensor>,
+        /// Coolant temperature assumed without a good sensor.
+        pub fallback_clt_c: f32 ["°C", -40.0..=150.0; expert],
+        pub iat: Switch<IatSensor>,
+        /// Intake air temperature assumed without a good sensor.
+        pub fallback_iat_c: f32 ["°C", -40.0..=150.0; expert],
+        /// Battery voltage assumed when it cannot be read.
+        pub fallback_v: f32 ["V", 6.0..=18.0; expert],
+    }
+}
+
+/// A data sheet's points (degC, ohm), temperature rising, as a full curve: beyond the last it goes on as the last two do. None
+/// for fewer than two, too many, or a table that is not a thermistor's.
+pub fn thermistor_curve(points: &[(f32, f32)]) -> Option<Curve<NTC_POINTS>> {
+    let mut c = Curve::default();
+    if points.len() < 2 || points.len() > NTC_POINTS { return None; }
+    for (i, p) in points.iter().enumerate() { (c.x[i], c.y[i]) = *p; }
+    let (a, b) = (points[points.len() - 2], points[points.len() - 1]);
+    let inv = |t: f32| 1.0 / (t + 273.15);
+    for (k, i) in (points.len()..NTC_POINTS).enumerate() {
+        c.x[i] = b.0 + 1.0 + k as f32;
+        c.y[i] = b.1 * libm::expf(libm::logf(b.1 / a.1) * (inv(c.x[i]) - inv(b.0)) / (inv(b.0) - inv(a.0)));
+    }
+    (c.rises() && c.y.windows(2).all(|w| w[1] < w[0] && w[1] > 0.0)).then_some(c)
+}
+
+/// Where the board has an input for a sensor, and what is between the connector and the converter.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SensorConfig {
+pub struct AnalogInput {
     pub ch: AnalogId,
     pub fe: FrontEnd,
-    pub transfer: Transfer,
+}
+
+/// One sensor on one input.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SensorConfig {
+    input: AnalogInput,
+    transfer: Transfer,
     /// Outside this the wiring is faulty: volts (at a 5 V supply) for a linear sensor, degC for a thermistor.
-    pub valid: (f32, f32),
-    /// Smoothing time constant, ms (0: none).
-    pub smooth_ms: f32,
+    valid: (f32, f32),
+    smooth_ms: f32,
 }
 
 impl SensorConfig {
@@ -76,7 +208,7 @@ impl SensorConfig {
                 (min + (v - at_min_v) / (at_max_v - at_min_v) * (max - min), v)
             }
             Transfer::Thermistor(t) => {
-                let c = thermistor(t, self.fe.resistance(share));
+                let c = thermistor(t, self.input.fe.resistance(share));
                 (c, c)
             }
         };
@@ -85,12 +217,11 @@ impl SensorConfig {
 }
 
 /// Temperature for a resistance, straight in ln R against 1/T between the table's points and beyond its ends.
-fn thermistor(t: &[(f32, f32); NTC_POINTS], ohm: f32) -> f32 {
+fn thermistor(t: &Curve<NTC_POINTS>, ohm: f32) -> f32 {
     if ohm.is_infinite() { return -273.0; }
     if ohm <= 0.0 { return 1000.0; }
-    let used = 1 + t.windows(2).take_while(|w| w[1].0 > w[0].0).count();
-    let i = t[..used].partition_point(|p| p.1 >= ohm).clamp(1, used - 1);
-    let (a, b) = (t[i - 1], t[i]);
+    let i = t.y.partition_point(|r| *r >= ohm).clamp(1, NTC_POINTS - 1);
+    let (a, b) = ((t.x[i - 1], t.y[i - 1]), (t.x[i], t.y[i]));
     let inv = |c: f32| 1.0 / (c + 273.15);
     let f = libm::logf(ohm / a.1) / libm::logf(b.1 / a.1);
     let y = inv(a.0) + f * (inv(b.0) - inv(a.0));
@@ -116,7 +247,7 @@ impl Channel {
     fn new(cfg: SensorConfig) -> Self { Channel { cfg, value: None, past: [0.0; HISTORY], count: 0, faulty: false } }
 
     fn read<H: Adc>(&self, hal: &H, supply_pin_share: f32) -> (f32, bool) {
-        self.cfg.convert(hal.adc(self.cfg.ch) as f32 / COUNTS * self.cfg.fe.gain() / supply_pin_share)
+        self.cfg.convert(hal.adc(self.cfg.input.ch) as f32 / COUNTS * self.cfg.input.fe.gain() / supply_pin_share)
     }
 
     /// Every millisecond. Between the first bad reading and the fault report the last good value stands.
@@ -128,7 +259,7 @@ impl Channel {
             if self.count >= if ok { RECOVER_MS } else { FAULT_MS } {
                 (self.faulty, self.count, self.value) = (!ok, 0, ok.then_some(x));
                 self.past = [x; HISTORY];
-                if !ok { hal.note(Note::SensorFault { ch: self.cfg.ch }); }
+                if !ok { hal.note(Note::SensorFault { ch: self.cfg.input.ch }); }
             }
             return;
         }
@@ -154,26 +285,20 @@ pub struct SupplyConfig {
     pub valid: (f32, f32),
 }
 
+/// The board's side of the sensors.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SensorsConfig {
+pub struct SensorInputs {
     /// ADC full scale, V. Matters for the battery and the supply check only: the sensors are measured against their
     /// supply by the same ADC.
     pub adc_vref: f32,
     pub battery: SupplyConfig,
     pub sensor_supply: SupplyConfig,
-    pub map: Option<SensorConfig>,
-    pub tps: Option<SensorConfig>,
-    /// Accelerator pedal, %.
-    pub pedal: Option<SensorConfig>,
-    pub clt: Option<SensorConfig>,
-    pub iat: Option<SensorConfig>,
-    /// Manifold pressure is averaged over this much crank rotation: the firing interval, or 720 for one runner of
-    /// individual throttles.
-    pub map_window_deg: f32,
-    /// Used when the battery, coolant or air temperature reading is missing or faulty.
-    pub fallback_v: f32,
-    pub fallback_clt_c: f32,
-    pub fallback_iat_c: f32,
+    /// None: this board has no input for it.
+    pub map: Option<AnalogInput>,
+    pub tps: Option<AnalogInput>,
+    pub pedal: Option<AnalogInput>,
+    pub clt: Option<AnalogInput>,
+    pub iat: Option<AnalogInput>,
 }
 
 /// Sensor values, already replaced where a fallback exists.
@@ -201,7 +326,8 @@ pub struct Readings {
 }
 
 pub struct Sensors {
-    cfg: SensorsConfig,
+    inputs: SensorInputs,
+    cal: SensorsCal,
     map: Option<Channel>,
     tps: Option<Channel>,
     pedal: Option<Channel>,
@@ -222,37 +348,48 @@ pub struct Sensors {
     still_ms: u16,
 }
 
-impl SensorsConfig {
-    /// What Angle has to measure for these sensors.
-    pub fn turn(&self) -> TurnConfig {
-        TurnConfig { window_deg: self.map_window_deg, map: self.map.map(|m| m.ch), sensor_supply: self.sensor_supply.ch }
+impl SensorsCal {
+    /// What Angle has to measure for these sensors, on an engine of so many cylinders.
+    pub fn turn(&self, inputs: &SensorInputs, cylinders: u8) -> TurnConfig {
+        let window_deg = match self.map_place { MapPlace::Plenum => 720.0 / cylinders as f32, MapPlace::Runner => 720.0 };
+        TurnConfig { window_deg, map: inputs.map.filter(|_| self.map.on).map(|m| m.ch), sensor_supply: inputs.sensor_supply.ch }
     }
 }
 
 impl Sensors {
-    pub fn new(cfg: SensorsConfig) -> Self {
-        let c = |s: Option<SensorConfig>| s.map(Channel::new);
-        Sensors { map: c(cfg.map), tps: c(cfg.tps), pedal: c(cfg.pedal), clt: c(cfg.clt), iat: c(cfg.iat), battery: None, battery_bad: 0, supply_bad: 0,
-            supply: 5.0 / cfg.adc_vref, teeth: 0, map_mean: None, deep_vacuum: None, rpm: 0.0, still_ms: STILL_MS, cfg }
+    /// `cal` has been checked. An error names a sensor for which the board has no input.
+    pub fn new(inputs: SensorInputs, cal: SensorsCal) -> Result<Self, Problem> {
+        // a sensor that is fitted, on the input that there must then be
+        macro_rules! channel {
+            ($sensor:ident, $type:ty) => {
+                match (cal.$sensor.get(), inputs.$sensor) {
+                    (None, _) => None,
+                    (Some(s), Some(input)) => Some(Channel::new(s.on(input))),
+                    (Some(_), None) => return Err(Problem { setting: <$type as lughesen_cal::Switched>::switch().name, why: "needs an input that this board does not have" }),
+                }
+            };
+        }
+        Ok(Sensors { map: channel!(map, MapSensor), tps: channel!(tps, TpsSensor), pedal: channel!(pedal, PedalSensor), clt: channel!(clt, CltSensor), iat: channel!(iat, IatSensor),
+            battery: None, battery_bad: 0, supply_bad: 0, supply: 5.0 / inputs.adc_vref, teeth: 0, map_mean: None, deep_vacuum: None, rpm: 0.0, still_ms: STILL_MS, inputs, cal })
     }
 
     /// Volts at the connector.
-    fn volts<H: Adc>(&self, hal: &H, s: &SupplyConfig) -> f32 { hal.adc(s.ch) as f32 / COUNTS * self.cfg.adc_vref * s.fe.gain() }
+    fn volts<H: Adc>(&self, hal: &H, s: &SupplyConfig) -> f32 { hal.adc(s.ch) as f32 / COUNTS * self.inputs.adc_vref * s.fe.gain() }
 
     /// Every millisecond. `turn`: the latest from Angle. `expected_map_kpa`: what throttle and speed suggest, if known.
     pub fn on_tick<H: Adc + Telemetry>(&mut self, hal: &mut H, turn: &Turn, expected_map_kpa: Option<f32>) {
-        let v = self.volts(hal, &self.cfg.sensor_supply);
+        let v = self.volts(hal, &self.inputs.sensor_supply);
         let report = |bad: &mut u16, ok: bool, ch, hal: &mut H| {
             *bad = if ok { 0 } else { bad.saturating_add(1) };
             if *bad == FAULT_MS { hal.note(Note::SensorFault { ch }); }
         };
-        let supply_ok = in_range(v, self.cfg.sensor_supply.valid);
-        report(&mut self.supply_bad, supply_ok, self.cfg.sensor_supply.ch, hal);
-        if supply_ok { self.supply = v / self.cfg.adc_vref; }
+        let supply_ok = in_range(v, self.inputs.sensor_supply.valid);
+        report(&mut self.supply_bad, supply_ok, self.inputs.sensor_supply.ch, hal);
+        if supply_ok { self.supply = v / self.inputs.adc_vref; }
 
-        let v = self.volts(hal, &self.cfg.battery);
-        let ok = in_range(v, self.cfg.battery.valid);
-        report(&mut self.battery_bad, ok, self.cfg.battery.ch, hal);
+        let v = self.volts(hal, &self.inputs.battery);
+        let ok = in_range(v, self.inputs.battery.valid);
+        report(&mut self.battery_bad, ok, self.inputs.battery.ch, hal);
         if ok {
             let old = self.battery.unwrap_or(v);
             self.battery = Some(old + (v - old) / 4.0);
@@ -281,7 +418,7 @@ impl Sensors {
         if self.still_ms >= STILL_MS {
             (self.map_mean, self.rpm) = (None, 0.0);
         } else if self.supply_bad == 0 && let (Some(m), Some(share)) = (&self.map, &turn.map) {
-            let of_supply = m.cfg.fe.gain() / self.cfg.sensor_supply.fe.gain();
+            let of_supply = m.cfg.input.fe.gain() / self.inputs.sensor_supply.fe.gain();
             let good = |x: f32| m.cfg.convert(x * of_supply).1;
             // with a bad sample in the window the old mean stands
             if good(share.low) && good(share.high) { self.map_mean = Some(m.cfg.convert(share.mean * of_supply).0); }
@@ -296,9 +433,9 @@ impl Sensors {
             tps_pct: good(&self.tps).map(|x| x.clamp(-5.0, 100.0)),
             tps_suspect: self.supply_bad > 0 || self.tps.as_ref().is_some_and(|c| !c.faulty && c.count > 0),
             pedal_pct: good(&self.pedal).map(|x| x.clamp(0.0, 100.0)),
-            clt_c: good(&self.clt).unwrap_or(self.cfg.fallback_clt_c),
-            iat_c: good(&self.iat).unwrap_or(self.cfg.fallback_iat_c),
-            battery_v: self.battery.filter(|_| self.battery_bad < FAULT_MS).unwrap_or(self.cfg.fallback_v),
+            clt_c: good(&self.clt).unwrap_or(self.cal.fallback_clt_c),
+            iat_c: good(&self.iat).unwrap_or(self.cal.fallback_iat_c),
+            battery_v: self.battery.filter(|_| self.battery_bad < FAULT_MS).unwrap_or(self.cal.fallback_v),
             rpm: self.rpm,
             clock_s: None,
             baro_kpa: None,

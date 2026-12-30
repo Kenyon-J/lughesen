@@ -54,7 +54,7 @@ Then the fuelling, in the order of the review (`docs/firmware/2026-12-30-fuellin
 | 3. Fuel returns in steps after a cut: a depth of cut, decided like every other request (`docs/firmware/2026-12-29-overrun-design.md`, section 3) | done on the bench |
 | 4. Heat soak and hot restarts (`docs/firmware/2026-12-30-hot-restart-design.md`) | done on the bench; what is known at shut-off is stored with step 5 |
 | 4a. Last changes of shape before the settings freeze (`docs/firmware/2026-12-30-fuelling-architecture.md`, section 6); CI | done on the bench |
-| 5a. Settings: declared once with unit, range, page, level and origin; every model can be switched off; the spark of best torque (`docs/firmware/2026-12-30-settings-design.md`) | done on the bench, but for sensors, trigger wheel (with the kind of cam wheel) and firing order |
+| 5a. Settings: declared once with unit, range, page, level and origin; every model can be switched off; the spark of best torque (`docs/firmware/2026-12-30-settings-design.md`) | done on the bench |
 | 5b. Why there is no fuel, or no spark; two logs: the latest of everything for gauges, and every input of every millisecond for replay, crank tooth times included | next |
 | 5c. Storage, with choices kept by name and not by their place in a list; the generated `.ini`, the tuning link | planned |
 | 5d. For the first start: a spark held at a fixed angle, earlier or later than the table's and idle's, within the outer limits; single outputs tested, only while no crank tooth comes; both gone at key-off. Features that are only watched, and do not learn | planned |
@@ -86,7 +86,7 @@ Open points, each with the step before which it must be settled:
 | VR: tolerate losing the second tooth after the gap. While cranking, a large pulse after the gap (over about 2.1x the others on the bench) makes the conditioner drop the next tooth, and the decoder may then not sync (it never reports a wrong angle). Measure a real sensor first | the decoder above, a sensor measurement | planned |
 | Sequential injection and ignition scheduling (`crates/core`, design in `docs/firmware`): times predicted from the previous revolution, dwell by time, constant command-to-coil delay removed, all outputs served from six compare slots, no output left on when sync is lost | Model A timers, driver outputs | done on the bench |
 | Wasted spark and batch injection while only the crank position is known | the scheduler above | planned |
-| Faster start with a half-moon cam wheel: its level at the first gap says which revolution it is, without waiting for an edge. A cam lost while running already keeps its phase | kind of cam wheel in the settings (5a) | planned |
+| Faster start with a half-moon cam wheel: its level at the first gap says which revolution it is, without waiting for an edge. A cam lost while running already keeps its phase | `trigger.cam.wheel` in the settings (done) | planned |
 | Dwell by battery voltage | supply measurement, tables | done on the bench |
 | Fuel, ignition and λ target tables, speed-density, with cranking, after-start and warm-up enrichment, and pressure predicted to valve closing (`crates/core`, design in `docs/firmware`) | sensors | done on the bench |
 | Fuel film compensation per cylinder: cold starts from -20 °C, throttle changes (`crates/core`) | the tables above, scheduler | done on the bench |

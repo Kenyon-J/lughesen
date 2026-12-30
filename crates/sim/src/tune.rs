@@ -4,9 +4,10 @@
 //! The enrichment and spark numbers are estimates; see docs/firmware/2026-12-29-tables-design.md.
 use crate::{
     boardfile::{Board, BoardFile, CornerMode},
-    config::RunConfig,
+    config::{RunConfig, SensorAt},
     engine::{air::Throttle, throttle::ThrottleSpec, coil::{Coil, CoilSpec}, cylinder::P_ATM, data::EngineData, soak, flame, residual::ResidualModel, injector::{Injector, InjectorSpec}, FuelSystem, Intake, AFR_ST, FULL_LOAD_RPM},
     sensor::SensorSpec,
+    stub_fw::StubConfig,
 };
 use anyhow::{bail, Context};
 use lughesen_core::{
@@ -14,9 +15,9 @@ use lughesen_core::{
     features::{Settings, cranking_spark, driver, idle, least_air, overrun}, throttle::ThrottleCal,
     film::FilmCal,
     heat::{AtShutOff, HeatCal},
-    control::{Calibration, LoadSource},
+    control::{Calibration, LoadSource, Wired},
     injector::{FuelPressure, Injector as InjectorCal},
-    sensors::{FrontEnd, SensorConfig, SensorsConfig, SupplyConfig, Transfer, NTC_POINTS},
+    sensors::{AnalogInput, CltSensor, FrontEnd, IatSensor, MapPlace, MapSensor, NTC_POINTS, PedalSensor, SensorInputs, SensorsCal, SupplyConfig, TpsSensor, thermistor_curve},
     table::{Curve, Table},
 };
 use lughesen_hal::AnalogId;
@@ -28,7 +29,7 @@ use std::{array::from_fn, path::Path};
 pub struct Tune {
     /// The electronic throttle with `throttle = "dbw"` and `dbw_control = "firmware"`; idle control and the pedal come with it.
     pub settings: lughesen_core::tune::Tune,
-    pub sensors: SensorsConfig,
+    pub inputs: SensorInputs,
     /// With `[engine] soak`: what the firmware noted when the engine was shut off, long ago.
     pub kept: Option<AtShutOff>,
 }
@@ -100,9 +101,11 @@ impl Tune {
             features.idle = Switch::on(idle);
         }
         let throttle = plate.map_or_else(Switch::off, |t| Switch::on(position(&t, d)));
-        let settings = lughesen_core::tune::Tune { engine: cal, features, throttle };
+        let (inputs, sensors) = sensors(cfg, base, &board, d)?;
+        let trigger = StubConfig::for_plant(&d.plant_info()?).trigger();
+        let settings = lughesen_core::tune::Tune { trigger, sensors, engine: cal, features, throttle };
         if let Err(p) = settings.check() { bail!("base tune: {p}"); }
-        Ok(Tune { settings, sensors: sensors(cfg, base, &board, d)?, kept })
+        Ok(Tune { settings, inputs, kept })
     }
 }
 
@@ -146,17 +149,20 @@ fn calibration(d: &EngineData, inj: &InjectorSpec, coil: &CoilSpec, fuel: FuelSy
     Calibration {
         displacement_cc: (d.geometry().vd * 1e6) as f32,
         cylinders: d.geometry.cylinders as u8,
-        banks: from_fn(|k| d.geometry.bank(k)),
+        firing_order: from_fn(|k| d.geometry.firing_order.get(k).map_or(0, |c| *c as u8)),
+        tdc_deg: from_fn(|k| d.tdc_deg().get(k).map_or(0.0, |t| *t as f32)),
+        banks: from_fn(|c| d.geometry.bank2.contains(&(c as u32 + 1)) as u8),
+        wired: Wired::ByFiringOrder,
         full_kpa: 101.3,
         stoich_afr: AFR_ST as f32,
         load: LoadSource::ManifoldPressure,
         ve: grid(speeds(max), kpa, |r, p| d.ve(r, p * 1e3)),
         lambda: grid(speeds(max), from_fn(|i| [20.0, 40.0, 60.0, 70.0, 80.0, 88.0, 95.0, 105.0][i]), |_, p| lerp(&[(0.0, 1.0), (70.0, 1.0), (95.0, 0.88), (110.0, 0.88)], p)),
         advance: grid(speeds(max), kpa, spark),
-        // a dyno sweep of the bench engines, at idle and at part load: 2.8e-4 per degree squared fits all three within 3 %
         // to be found on a dyno; the bench tune does without, and knock does not hold its table back by much
         best_spark: Switch::off(),
         look_ahead: true,
+        // a dyno sweep of the bench engines, at idle and at part load: 2.8e-4 per degree squared fits all three within 3 %
         late_spark: { let late = [0.0, 6.0, 12.0, 18.0, 24.0, 30.0]; Curve { x: late, y: late.map(|deg| 1.0 - 2.8e-4 * deg * deg) } },
         fallback_tps_pct: (0..200).map(|i| i as f64 * 0.05).find(|p| steady_map(d, &thr, idle, p / 100.0 * open) > 22e3).unwrap_or(1.0) as f32,
         map_estimate: grid(speeds(max), from_fn(|i| [0.0, 1.5, 3.0, 5.0, 8.0, 12.0, 17.0, 24.0, 35.0, 50.0, 70.0, 100.0][i]),
@@ -264,57 +270,75 @@ fn position(t: &ThrottleSpec, d: &EngineData) -> ThrottleCal {
     }
 }
 
-fn sensors(cfg: &RunConfig, base: &Path, board: &Board, d: &EngineData) -> anyhow::Result<SensorsConfig> {
-    let fe = |net: &str| -> anyhow::Result<(AnalogId, FrontEnd)> {
+/// What the board has for the sensors of this run, and what the firmware is told of them.
+fn sensors(cfg: &RunConfig, base: &Path, board: &Board, d: &EngineData) -> anyhow::Result<(SensorInputs, SensorsCal)> {
+    let input = |net: &str| -> anyhow::Result<AnalogInput> {
         let a = board.analog.iter().find(|a| a.net == net).with_context(|| format!("the firmware tables need '{net}' in the board's [[input.analog]]"))?;
-        Ok((AnalogId(a.id as u8), FrontEnd { series_ohm: a.r_series_ohm as f32, shunt_ohm: a.r_shunt_ohm.map(|r| r as f32), pull_up_ohm: a.pull_up_ohm.map(|r| r as f32) }))
+        Ok(AnalogInput { ch: AnalogId(a.id as u8), fe: FrontEnd { series_ohm: a.r_series_ohm as f32, shunt_ohm: a.r_shunt_ohm.map(|r| r as f32), pull_up_ohm: a.pull_up_ohm.map(|r| r as f32) } })
     };
-    let supply = |net: &str, valid| -> anyhow::Result<SupplyConfig> { let (ch, fe) = fe(net)?; Ok(SupplyConfig { ch, fe, valid }) };
-    // `scale` turns the sensor file's unit into the firmware's
-    let sensor = |at: &Option<crate::config::SensorAt>, scale: f64, smooth_ms: f32| -> anyhow::Result<Option<SensorConfig>> {
-        let Some(at) = at else { return Ok(None) };
-        let (ch, fe) = fe(&at.net)?;
-        let (transfer, valid) = match crate::sensor::load(&base.join(&at.part))? {
-            SensorSpec::Linear { min, max, at_min_v, at_max_v, .. } => (
-                Transfer::Linear { min: (min * scale) as f32, at_min_v: at_min_v as f32, max: (max * scale) as f32, at_max_v: at_max_v as f32 },
-                ((at_min_v.min(at_max_v) - 0.25).max(0.1) as f32, (at_min_v.max(at_max_v) + 0.25).min(4.94) as f32)),
-            SensorSpec::Ntc { table, name, .. } => {
-                anyhow::ensure!(table.len() <= NTC_POINTS, "{name}: more than {NTC_POINTS} points");
-                (Transfer::Thermistor(from_fn(|i| { let p = table[i.min(table.len() - 1)]; (p[0] as f32, p[1] as f32) })), (-39.0, 149.0))
-            }
-        };
-        Ok(Some(SensorConfig { ch, fe, transfer, valid, smooth_ms }))
-    };
+    let supply = |net: &str, valid| -> anyhow::Result<SupplyConfig> { let AnalogInput { ch, fe } = input(net)?; Ok(SupplyConfig { ch, fe, valid }) };
     let s = &cfg.sensors;
-    Ok(SensorsConfig {
-        adc_vref: 3.3,
-        battery: supply("VBATT_SNS", (5.5, 18.0))?,
-        sensor_supply: supply("SENS5V_SNS", (4.5, 5.5))?,
-        map: sensor(&s.map, 1.0, 0.0)?,
-        tps: sensor(&s.tps1, 100.0 / (90.0 - d.air.throttle_closed_deg), if cfg.engine.as_ref().is_some_and(|e| e.dbw.is_some()) { 1.0 } else { 5.0 })?,
-        pedal: sensor(&s.pps1, 1.0, 5.0)?,
-        clt: sensor(&s.clt, 1.0, 100.0)?,
-        iat: sensor(&s.iat, 1.0, 100.0)?,
-        map_window_deg: 720.0 / d.geometry.cylinders as f32,
+    let at = |at: &Option<SensorAt>| at.as_ref().map(|a| input(&a.net)).transpose();
+    let inputs = SensorInputs { adc_vref: 3.3, battery: supply("VBATT_SNS", (5.5, 18.0))?, sensor_supply: supply("SENS5V_SNS", (4.5, 5.5))?,
+        map: at(&s.map)?, tps: at(&s.tps1)?, pedal: at(&s.pps1)?, clt: at(&s.clt)?, iat: at(&s.iat)? };
+
+    // `$scale` turns the sensor file's unit into the firmware's
+    macro_rules! straight {
+        ($type:ident, $at:expr, $scale:expr, $smooth_ms:expr) => { match $at {
+            None => Switch::off(),
+            Some(at) => match crate::sensor::load(&base.join(&at.part))? {
+                SensorSpec::Linear { min, max, at_min_v, at_max_v, .. } => Switch::on($type { low: (min * $scale) as f32, low_v: at_min_v as f32, high: (max * $scale) as f32, high_v: at_max_v as f32,
+                    valid_v: ((at_min_v.min(at_max_v) - 0.25).max(0.1) as f32, (at_min_v.max(at_max_v) + 0.25).min(4.94) as f32), smooth_ms: $smooth_ms }),
+                SensorSpec::Ntc { name, .. } => bail!("{name}: a thermistor where the firmware expects a voltage"),
+            },
+        } };
+    }
+    macro_rules! thermistor {
+        ($type:ident, $at:expr) => { match $at {
+            None => Switch::off(),
+            Some(at) => match crate::sensor::load(&base.join(&at.part))? {
+                SensorSpec::Ntc { table, name, .. } => {
+                    let points: Vec<(f32, f32)> = table.iter().map(|p| (p[0] as f32, p[1] as f32)).collect();
+                    Switch::on($type { ohm: thermistor_curve(&points).with_context(|| format!("{name}: the firmware takes 2 to {NTC_POINTS} points"))?, valid_c: (-39.0, 149.0), smooth_ms: 100.0 })
+                }
+                SensorSpec::Linear { name, .. } => bail!("{name}: a voltage where the firmware expects a thermistor"),
+            },
+        } };
+    }
+    let by_wire = cfg.engine.as_ref().is_some_and(|e| e.dbw.is_some());
+    Ok((inputs, SensorsCal {
+        map: straight!(MapSensor, &s.map, 1.0, 0.0),
+        map_place: MapPlace::Plenum,
+        tps: straight!(TpsSensor, &s.tps1, 100.0 / (90.0 - d.air.throttle_closed_deg), if by_wire { 1.0 } else { 5.0 }),
+        pedal: straight!(PedalSensor, &s.pps1, 1.0, 5.0),
+        clt: thermistor!(CltSensor, &s.clt),
+        iat: thermistor!(IatSensor, &s.iat),
         fallback_v: 13.5,
         fallback_clt_c: 80.0,
         fallback_iat_c: 30.0,
-    })
+    }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Best sparks from sweeps of the bench engines on the dyno (steps of 4 deg): rpm, kPa, deg BTDC.
+    /// Read from the engine's file and passed on as a tuner would enter it.
     #[test]
-    fn the_tune_knows_the_banks() {
-        for (engine, banks) in [("ford_bob", [0, 1, 0, 1, 0, 1, 0, 0]), ("gm_ls1", [0, 1, 0, 1, 1, 0, 1, 0]), ("mazda_bp4w", [0; 8])] {
-            let d = EngineData::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("engines/{engine}.toml"))).unwrap();
-            assert_eq!(from_fn(|k| d.geometry.bank(k)), banks, "{engine}");
+    fn the_tune_knows_what_the_engine_is() {
+        let base = Path::new(env!("CARGO_MANIFEST_DIR"));
+        for (engine, order, banks, spacing) in [("ford_bob", [1, 4, 2, 5, 3, 6, 0, 0], [0, 0, 0, 1, 1, 1, 0, 0], 120.0), ("gm_ls1", [1, 8, 7, 2, 6, 5, 4, 3], [0, 1, 0, 1, 0, 1, 0, 1], 90.0)] {
+            let c = RunConfig::parse(&format!("duration = \"1s\"\nseed = 1\nboard = \"boards/generic.toml\"\n[engine]\nfile = \"engines/{engine}.toml\"\n"), "tune test").unwrap();
+            let mut d = EngineData::load(&base.join(format!("engines/{engine}.toml"))).unwrap();
+            d.trigger.crank = crate::engine::trigger::PatternSpec::MissingTooth { teeth: 60, missing: 2, first_tooth_deg: 100.0 };
+            d.trigger.cam = crate::engine::trigger::PatternSpec::Single { angle_deg: 400.0, width_deg: 20.0 };
+            let t = Tune::for_run(&c, base, &d).unwrap().settings;
+            assert_eq!((t.engine.firing_order, t.engine.banks, t.engine.tdc_deg[1]), (order, banks, spacing), "{engine}");
+            assert_eq!((t.trigger.teeth, t.trigger.missing, t.trigger.first_tooth_deg, t.trigger.cam.with.angle_deg), (60, 2, 460.0, 400.0));
         }
     }
 
+    /// Best sparks from sweeps of the bench engines on the dyno (steps of 4 deg): rpm, kPa, deg BTDC.
     #[test]
     fn the_spark_table_is_near_best_torque_at_part_load() {
         for (engine, best) in [

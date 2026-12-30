@@ -31,11 +31,6 @@ pub struct GeometrySpec {
     pub max_rpm: f64,
 }
 
-impl GeometrySpec {
-    /// Bank of a firing position, 0 or 1.
-    pub fn bank(&self, position: usize) -> u8 { self.firing_order.get(position).is_some_and(|c| self.bank2.contains(c)) as u8 }
-}
-
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Valves {

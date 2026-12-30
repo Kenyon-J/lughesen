@@ -1,12 +1,12 @@
 //! Control priority: sense, judge, ask, decide, limit, act; then earn the watchdog. Design section 5.
 use crate::{control::Controller, facts::{EngineState, Facts}, heat::AtShutOff, features::Features, request::{Decision, decide},
-    scheduler::MAX_CYLINDERS, sensors::{Readings, Sensors, SensorsConfig}, throttle::{Bridge, Throttle}, tune::Tune, wires::{PlanIn, PositionOut}};
+    scheduler::MAX_CYLINDERS, sensors::{Readings, SensorInputs, Sensors}, throttle::{Bridge, Throttle}, tune::Tune, wires::{PlanIn, PositionOut}};
 use lughesen_cal::{Group, Problem};
 use lughesen_hal::{Adc, Barometer, Note, OutputScheduler, Pwm, Telemetry, Timebase, WallClock, Watchdog};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PipelineConfig {
-    pub sensors: SensorsConfig,
+    pub inputs: SensorInputs,
     pub tune: Tune,
     /// What `Pipeline::at_shut_off` gave when the engine last stopped, if the power has gone since.
     pub kept: Option<AtShutOff>,
@@ -43,9 +43,9 @@ impl<'a> Pipeline<'a> {
     /// An error names the setting that is wrong.
     pub fn new(cfg: PipelineConfig, (position, plan): (PositionOut<'a>, PlanIn<'a>)) -> Result<Self, Problem> {
         cfg.tune.check()?;
-        let Tune { engine, features, throttle } = &cfg.tune;
+        let Tune { trigger: _, sensors, engine, features, throttle } = &cfg.tune;
         let throttle = throttle.get().map(|cal| Ok((Throttle::new(*cal), Bridge::find().ok_or(NO_MOTOR)?))).transpose()?;
-        Ok(Pipeline { position, plan, sensors: Sensors::new(cfg.sensors), engine: Controller::new(*engine, cfg.kept), features: Features::new(features),
+        Ok(Pipeline { position, plan, sensors: Sensors::new(cfg.inputs, *sensors)?, engine: Controller::new(*engine, cfg.kept), features: Features::new(features),
             throttle, facts: Facts::default(), decision: Decision::default(), spark_btdc: 0.0, injections: [0; MAX_CYLINDERS], angle_runs: 0,
             kick_every: cfg.kick_every, good_ms: 0 })
     }

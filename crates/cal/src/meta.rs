@@ -3,7 +3,7 @@ use core::{fmt, ops::RangeInclusive};
 
 /// Where the tuning software shows it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Page { Engine, Air, Fuel, Injectors, PortWalls, Spark, Start, Idle, Pedal, Overrun, HotRestart, Throttle }
+pub enum Page { Engine, Trigger, Sensors, Air, Fuel, Injectors, PortWalls, Spark, Start, Idle, Pedal, Overrun, HotRestart, Throttle }
 
 /// Who needs it, and when. Not the same as the page: most pages have something for an expert.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

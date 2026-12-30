@@ -1,9 +1,74 @@
 //! Crank and cam decoder: missing-tooth crank wheel plus one cam pulse per cycle.
 //! Design and the measurements behind it: docs/firmware/2026-12-29-crank-decoder-design.md.
-use lughesen_hal::Ticks;
+use lughesen_cal::{Switch, choice, settings};
+use lughesen_hal::{Level, Ticks};
 
 /// Most tooth positions on a wheel.
 pub const MAX_TEETH: usize = 128;
+
+/// Gaps in a row before a position is believed. With one, a tooth that a weak sensor dropped would pass for the gap.
+const GAPS_TO_SYNC: u8 = 2;
+/// No crank edge for this share of a second: the engine has stopped.
+const STALL_HZ: u32 = 4;
+
+/// Which edge of a sensor's signal marks the tooth.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Edge { #[default] Rising, Falling }
+choice!(Edge { Rising = "rising", Falling = "falling" });
+
+impl Edge {
+    /// The input's level just after it.
+    pub fn level(self) -> Level { match self { Edge::Rising => Level::High, Edge::Falling => Level::Low } }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CamWheel { #[default] OneTooth, HalfMoon }
+choice!(CamWheel { OneTooth = "one tooth", HalfMoon = "half moon" });
+
+settings! {
+    /// Camshaft sensor: which of the two turns of the crank it is. Off: that is never known, and nothing is injected or fired.
+    pub struct CamCal in "trigger.cam." on Trigger {
+        /// A half moon covers half a turn of the camshaft. Both kinds are read by their edge so far; the level of a half moon could
+        /// tell the turn sooner.
+        pub wheel: CamWheel ["", 0.0..=1.0; setup],
+        /// The one that comes at `angle_deg`. The other is ignored.
+        pub edge: Edge ["", 0.0..=1.0; setup],
+        /// Where that edge comes, after the compression TDC of the cylinder that fires first.
+        pub angle_deg: f32 ["°", 0.0..=720.0; setup],
+        /// An edge further than this from there is ignored: tolerance of the sensor, and the range of a variable camshaft.
+        pub tol_deg: f32 ["°", 1.0..=179.0; setup, expert],
+    }
+}
+
+settings! {
+    /// Crankshaft wheel and sensor.
+    pub struct TriggerCal in "trigger." on Trigger {
+        /// Places for teeth on the crank wheel, the missing ones included: 36 for a 36-1.
+        pub teeth: u8 ["", 5.0..=128.0; setup],
+        /// Teeth missing side by side: 1 for a 36-1.
+        pub missing: u8 ["", 1.0..=124.0; setup],
+        /// The middle of the tooth for a magnetic sensor, usually the falling one.
+        pub edge: Edge ["", 0.0..=1.0; setup],
+        /// Where that edge of the first tooth after the gap comes, after the compression TDC of the cylinder that fires first. In
+        /// either turn. To be checked with a timing light.
+        pub first_tooth_deg: f32 ["°", 0.0..=720.0; setup],
+        /// How late the sensor and its input are, at any speed. If the spark drifts later as the engine turns faster: more.
+        pub delay_us: f32 ["µs", 0.0..=1000.0; setup, expert],
+        pub cam: Switch<CamCal>,
+    }
+    rules(s) {
+        s.teeth >= s.missing.saturating_add(4) => teeth is "leaves fewer than four real teeth",
+    }
+}
+
+impl TriggerCal {
+    /// For a clock of `hz`.
+    pub fn decoder(&self, hz: u32) -> DecoderConfig {
+        DecoderConfig { teeth: self.teeth as u16, missing: self.missing as u16, first_tooth_deg: self.first_tooth_deg,
+            cam: self.cam.get().map(|c| CamConfig { angle_deg: c.angle_deg, tol_deg: c.tol_deg }),
+            gaps_to_sync: GAPS_TO_SYNC, sensor_delay_ticks: (self.delay_us * (hz as f32 * 1e-6) + 0.5) as u32, stall_ticks: hz / STALL_HZ }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CamConfig {
@@ -455,4 +520,4 @@ impl Decoder {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
