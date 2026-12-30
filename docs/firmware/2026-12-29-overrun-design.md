@@ -71,9 +71,10 @@ catches it.
   range. This is not the cut's doing: with the tune as it is, 13 of the 108 runs go wrong without the cut and 11 with it. Either the walls dry sooner than believed and the
   engine goes lean (λ 2.5), or they hold twice the fuel and it is at λ 0.6 with nothing injected at all. Trusting the walls less
   was tried. It mends the first and spoils the second, and without the cut it stalls engines with typical walls. **Only a lambda
-  sensor can tell the two apart**, so this is left for closed-loop fuelling.
+  sensor can tell the two apart**, and too late for the event itself: see the [fuelling review](2026-12-30-fuelling-architecture.md#4-half-warm-stalls).
 * **Shutting the throttle at speed still misfires rich** before the cut begins: 40 to 70 charges in about 0.3 s from 4500 rpm, warm, typical
-  parts. The walls alone give more fuel than the small charge can burn. Closing the plate more slowly would help.
+  parts. *Corrected 2026-12-30:* this said the walls alone were too much. In fact the firmware goes on injecting, because it trusts a warm wall
+  with only 60 % of the fuel. See the [fuelling review](2026-12-30-fuelling-architecture.md#1-throttle-snapped-shut).
 * **The torque steps** when the fuel goes and comes. Production ECUs smooth it by retarding the spark or returning cylinders one by one.
   In a car, the driveline will show whether that is needed; the bench has no driveline.
 * **No catalyst** is modelled: a long cut fills it with oxygen, and a short rich spell afterwards is usual.
