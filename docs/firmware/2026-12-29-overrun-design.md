@@ -39,21 +39,22 @@ Ford 2.9 BOB, GM LS1, Mazda BP-4W; "corners" are every part at min, typical or m
 
 | Test | Cases | Worst seen |
 |---|---|---|
-| Coasting down in gear, 4500 to 1000 rpm, 20 and 90 °C | 18, all corners | no injections; back 520-990 rpm above idle; λ 0.76-1.26 from the third turn on |
-| Torque step as the fuel returns | the same 18 | 9-30 Nm on the Ford and the Mazda, 24-56 Nm on the LS1 |
-| Revved in neutral and let go, 20 and 90 °C | 18, all corners | lowest 90 % of idle speed |
+| Coasting down in gear, 4500 to 1000 rpm, 20 and 90 °C | 18, all corners | no injections; back 520-990 rpm above idle; λ 0.76-1.25 from the third turn on |
+| Torque step as the fuel returns | the same 18 | 11-30 Nm on the Ford and the Mazda, 24-56 Nm on the LS1 |
+| Revved in neutral and let go, 20 and 90 °C | 17, all corners | lowest 95 % of idle speed |
+| The 18th: LS1, least friction, 90 °C, let go at 16 slightly different moments | 16 | lowest 85-94 % of idle speed |
 | The same at 35, 50, 65 and 80 °C | 12, typical parts | lowest 95 % of idle speed |
-| Gear change of 0.3 s; engine at -20 °C | 3 each | fuel stays on |
+| Gear change of 0.3 s; engine at -20 °C | 3 each | no cut, no misfire; a port still wet may skip an injection |
 
 **Lost throttle position.** The springs then hold the plate open further than idling needs, and an engine without a load used to rev to
 1900-4060 rpm by itself. With the foot off the cut now holds it at 1100-1980 rpm. It hunts between the two speeds, which is
 rough but safe.
 
-**Short pulses.** In `bob_idle.toml` they fall from 85 to 37. The rest come from a light charge after the start and just above idle, where the
+**Short pulses.** In `bob_idle.toml` they fall from 85 to 37, and to 13 with the wall rule of 2026-12-30. The rest come from a light charge after the start and just above idle, where the
 injector must open for less time than it meters well. That needs a correction for short pulses, not a cut.
 
 **How much room is there?** 108 runs each: two ways of revving, six temperatures from 20 to 90 °C, every engine and corner. Counted are
-runs that stall, dip below 80 % or do not settle. (This sweep used a trust in half-warm walls of 0.8 instead of 1.0.)
+runs that stall, dip below 80 % or do not settle. (Measured with the wall rule before 2026-12-30, and a trust in half-warm walls of 0.8 instead of 1.0.)
 
 | *Back* speed above idle | 200 | 350 | **500** | 700 | 900 | no cut |
 |---|---|---|---|---|---|---|
@@ -68,13 +69,13 @@ catches it.
 ## 4. Limits
 
 * **Half-warm engines whose port walls are unlike their tune can stall when revved**, at 50 to 65 °C with every film figure at the edge of its
-  range. This is not the cut's doing: with the tune as it is, 13 of the 108 runs go wrong without the cut and 11 with it. Either the walls dry sooner than believed and the
+  range. *2026-12-30:* with the [new wall rule](2026-12-30-fuelling-architecture.md#1-throttle-snapped-shut) 2 of the 108 runs go wrong instead of 11, and none stalls; walls further from the tune
+  than that still can. What follows was found before it. This is not the cut's doing: with the tune as it is, 13 of the 108 runs go wrong without the cut and 11 with it. Either the walls dry sooner than believed and the
   engine goes lean (λ 2.5), or they hold twice the fuel and it is at λ 0.6 with nothing injected at all. Trusting the walls less
   was tried. It mends the first and spoils the second, and without the cut it stalls engines with typical walls. **Only a lambda
   sensor can tell the two apart**, and too late for the event itself: see the [fuelling review](2026-12-30-fuelling-architecture.md#4-half-warm-stalls).
-* **Shutting the throttle at speed still misfires rich** before the cut begins: 40 to 70 charges in about 0.3 s from 4500 rpm, warm, typical
-  parts. *Corrected 2026-12-30:* this said the walls alone were too much. In fact the firmware goes on injecting, because it trusts a warm wall
-  with only 60 % of the fuel. See the [fuelling review](2026-12-30-fuelling-architecture.md#1-throttle-snapped-shut).
+* **Shutting the throttle at speed can still misfire rich** before the cut begins: from 4500 rpm with typical parts not at all when warm (40 to 70 charges before
+  the wall rule of 2026-12-30), but 41 to 134 charges at 20 °C, where the walls alone are too much. See the [fuelling review](2026-12-30-fuelling-architecture.md#1-throttle-snapped-shut).
 * **The torque steps** when the fuel goes and comes. Production ECUs smooth it by retarding the spark or returning cylinders one by one.
   In a car, the driveline will show whether that is needed; the bench has no driveline.
 * **No catalyst** is modelled: a long cut fills it with oxygen, and a short rich spell afterwards is usual.

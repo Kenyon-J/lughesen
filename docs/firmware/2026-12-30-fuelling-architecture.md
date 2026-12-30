@@ -1,8 +1,9 @@
 # Fuelling architecture: review and proposal
 
-Date: 2026-12-30. **A proposal: none of it is built.** It covers six weak spots found on the bench, what the literature and production
+Date: 2026-12-30. **Approved; step 1 (section 1) is built, the rest is not.** It covers six weak spots found on the bench, what the literature and production
 practice say, and what we should do. Figures marked *bench* were measured for this review. Those for rules that do not exist yet come from
-throw-away prototypes, which have not been through the full test suite.
+throw-away prototypes, which have not been through the full test suite. The rule first proposed in section 1 did not survive its tests; what replaced it, and why,
+is told there.
 
 Sources are marked **[full]** read whole, **[part]** partly read, **[extract]** abstract or search extract only.
 
@@ -10,7 +11,7 @@ Sources are marked **[full]** read whole, **[part]** partly read, **[extract]** 
 
 | # | Symptom | Cause | Remedy |
 |---|---|---|---|
-| 1 | 40-70 misfires as the throttle snaps shut | **Our own limit** on how much fuel the wall is trusted to give: we kept injecting into flooded ports | A better rule for doubting the wall. Prototype: 0 misfires |
+| 1 | 40-70 misfires as the throttle snaps shut | **Our own limit** on how much fuel the wall is trusted to give: we kept injecting into flooded ports | A better rule for doubting the wall. **Built:** 0 misfires, warm |
 | 2 | Torque step as the fuel returns | All cylinders at once. Spark is already late and the walls already compensated | Return cylinders in steps |
 | 3 | 37 `injector_small_pulse` failures | The firmware assumes a straight-line injector; the bench only adds scatter, so it cannot test a cure | A curve for short pulses, on the bench first |
 | 4 | Half-warm stalls | Port walls unlike the tune | Rule 1 helps and does not cure. A lambda sensor is too late for the event itself, but can teach the wall figures |
@@ -40,29 +41,59 @@ charge needs, and we still inject the other 40 %. *Bench:* every cylinder was in
 A slower dashpot only hides the fault. But trusting the wall completely stalls engines whose walls dry faster than the tune says, which is why the limit
 was there.
 
-**Proposed rule.** The limit exists to prevent a *lean* charge, so it should say that:
+**The rule first proposed was wrong.** It took a fixed share of the wall's fuel as certain and injected for the rest. That cured the misfires. But an engine running
+steadily gets back from its walls all that it gives them, whatever the wall's figures are, so there is nothing to doubt there. The first rule doubted it all the same, and
+ran engines rich for good: at −20 °C λ fell from 0.87 to 0.66, at 20 °C from 0.92 to 0.77. An existing test caught it.
 
-    inject for the larger of:   want − wall              the estimate is right
-                                want / 1.2 − 0.6 · wall   the wall gives only 60 % of it: still no leaner than 1.2
+**The rule as built: two walls.** What is uncertain is how *fast* the wall dries, and that matters only after a change. So the firmware keeps a second estimate of each wall. It gets the
+same injections and dries several times faster. In steady running the two agree, and the mixture is left alone. After a change they part, and the charge must burn with either:
 
-With a flooded port both are negative and nothing is injected. With a modest film it behaves much as today.
+    inject for the larger of:   want           from the expected wall
+                                want / 1.1     from the fast wall: no leaner than λ 1.1 if it did dry faster,
+                                               but never so much that λ is under 0.7 if it did not
+    and never less than nothing
 
-| *Bench*, 108 free revs, 20-90 °C, all engines and corners | Went wrong | Of those, stalled |
+**Its settings** are part of the tune, checked when it is loaded, and meant for `cal`. None is a constant in the code:
+
+| Setting | Meaning | Base tune |
 |---|---|---|
-| As it is | 11 | 4 |
-| Wall trusted completely | 15 | 4 |
-| Rule, wall sure to give 40 % | 15 | 3 |
-| Rule, 50 % / 55 % / **60 %** | 7 / 6 / **6** | 2 / 2 / **2** |
-| Rule, 70 % / 80 % | 12 / 15 | 2 / 5 |
+| `film.may_dry_faster` | how many times faster, by wall temperature | 6 warm, 1.25 cold |
+| `film.leanest` | λ allowed if the wall did dry that fast | 1.1 |
+| `film.richest` | λ allowed if it did not | 0.7 |
 
-So 50 to 60 % works and there is little room on either side. 40 % also brings back the rich misfires and fails with typical parts. At 60 % every run with typical parts
-is fine, so start at 55-60 %.
+**Why the first rule was so sensitive.** A charge burns from about λ 0.6 to 1.6. Say it trusts the wall for a share *p* and the wall gives a share *r* of what was
+expected. If the estimate is right, the richest charge has λ = *p*; if not, the leanest has *p / r*. Both must burn, so 0.6 < *p* < 1.6 *r*. For a wall giving half, that leaves 0.6 to 0.8,
+and less with any margin. The window came from combustion and from the uncertainty, not from a quirk of the bench. But *one number* had to serve both ends. The new rule states each limit by itself.
+
+**Is it fitted to our guesses about the wall?** Two sweeps: 108 free revs on walls inside the range it was tuned on, and 36 on walls outside it, never used for tuning. The first rows
+use one factor at all temperatures.
+
+| *Bench* | Inside: went wrong / stalled | Outside: went wrong / stalled |
+|---|---|---|
+| Before | 11 / 4 | 16 / 11 |
+| Wall trusted completely | 15 / 4 | 16 / 10 |
+| Two walls, 1.5 times faster | 11 / 4 | 14 / 7 |
+| 2 / 3 / 4 / 6 times | 9 / 9 / 8 / 6, one stall each | 12 / 11 / 11 / 12, 5-7 stalls |
+| 3 times, leanest 1.05 / 1.1 / 1.2 | 4 / 7 / 9, 1-2 stalls | 12 / 12 / 11, 7 stalls |
+| 3 times, richest 0.70 / 0.75 / 0.80 | 6 / 9 / 8, 0-1 stalls | 12 / 11 / 13, 5-7 stalls |
+| Less doubt when cold, 3 / 4 / 6 times warm, leanest 1.1, richest 0.7 | 3 / 3 / **2, no stalls** | 13 / 13 / **13, 7 stalls** |
+
+Every setting from 2 to 6 times beats what was there, so no single value carries it. The benefit is large inside the assumed range and **modest outside it**: nearly all that still fails there is at 35 °C.
+
+**Where it reaches its limit.**
+* `richest` cannot go far. With less doubt when cold, 0.65 brings rich misfires back on the LS1, and from 0.8 half-warm engines stall more (0.85: 6 went wrong, 2 stalled).
+* Cold walls get little doubt, because fuel added in doubt sticks and keeps them flooded: with 3 times at every temperature the LS1 took 5 s longer to settle at 20 °C.
+* **At 20 °C a snapped-shut throttle still floods:** 41 to 134 rich misfires from 4500 rpm, typical parts, none at 50 °C. The injectors are shut for most of them (checked: no injection from
+  0.3 s after the lift on), so the walls alone are too much. Only more air, or shutting the throttle more slowly, helps there: the air floor below.
+* **From 5800 rpm** the LS1 still misfires 34 times, warm, typical parts, and engines whose walls hold the most 56 to 221 times.
+* **The LS1 with the least friction** dips to 85-94 % of idle speed when it is revved and let go, depending on the moment. The old rule gave 77-91 %, and its test passed by the luck of one moment.
+  The test now tries 16.
 
 **What production adds: an air floor.** Nissan slows the last part of the closing, naming over-rich mixture and misfire as the reason
 [5, part]. GM's *throttle follower* lets air decay by a rate and a delay, by road speed [6, part]. Denso keeps air above a computed
 "normal combustion lower limit" while decelerating [7, part; its concern is exhaust gas recirculation]. The Denso form suits us best, because it is a
 fact and not a timer. We have two pieces of it already: `wet_pct` and idle's constant `LEAST_CHARGE`. **Merge them into one fact, `burnable_pct`**: the
-least torque whose air burns, given wall fuel, the shortest pulse and exhaust gas left in the cylinder. Idle asks for it as its floor.
+least torque whose air burns, given wall fuel, the shortest pulse and exhaust gas left in the cylinder. Idle asks for it as its floor. It moves to step 2, because it needs the shortest pulse from there.
 
 ## 2. Fuel return
 
@@ -74,7 +105,7 @@ least torque whose air burns, given wall fuel, the shortest pulse and exhaust ga
 | **Late spark, ramped back** | **Already there.** Idle holds a torque reserve, so the first charge fires at 10° BTDC. Our late-spark curve ends at 75 % of the torque, so little is left to gain. GM ramps spark into and out of the cut [9]; [8] avoids it because of hydrocarbons. Add a ramp on *entry* only if a driveline shows the need |
 | **Pre-wetting the walls** | **Already there.** The film estimate dries out and the first injections make up for it: λ 1.03 on the LS1's first charge. A fixed extra on top would count it twice |
 
-**In the arbiter.** `no_fuel: bool` becomes `cut: f32`, the share of cylinders without fuel. The deepest request wins and DECIDE picks the cylinders. This
+**In the arbiter, with no way round it.** `no_fuel: bool` becomes `cut: f32`, the share of cylinders without fuel. The deepest request wins and DECIDE picks the cylinders. This
 is the "depth of cut" row the architecture already has, and rev limit, launch and traction will need it. Idle stays unaware of it.
 
 **The catch.** Eight steps of 100 ms take 0.8 s, and an engine falling freely gets from the return speed to its lowest in about 0.27 s (*bench*, one run: the Ford at 50 °C). So the steps
@@ -108,11 +139,11 @@ The bench has no driveline. It can show the torque's shape, not whether a car je
 engines reach their lowest speed about 0.3 s after the fuel returns (one run measured). Feedback arrives after the stall. **My earlier statement that closed-loop fuelling would solve this was
 too simple.**
 
-**What the usual remedies do here** (*bench*, on top of the new rule, 108 runs):
+**What the usual remedies do here** (*bench*, on top of the rule *first proposed*, 108 runs; not repeated with the one built):
 
 | | Went wrong | Stalled |
 |---|---|---|
-| New rule alone (60 %) | 6 | 2 |
+| First rule alone (60 %) | 6 | 2 |
 | Twice the idle torque reserve | 11 | 4 |
 | No delay before the cut | 7 | 2 |
 | Closing over 0.8 s (with the wall at 50 %, which alone gives 7 and 2) | 10 | 3 |
@@ -121,7 +152,7 @@ too simple.**
 rate at which the speed falls, in idle's look ahead and in the fuel's return.
 
 **What is left**
-1. The new rule: 11 to 6. Both remaining stalls are the LS1 at 50 °C, one at each extreme.
+1. The rule as built: 11 to 2, and none of them stalls. Both are the LS1 at 50 °C, one at each extreme.
 2. **Learn the wall.** Motorola identified the film figures on line from the exhaust sensor [13, extract]. After a throttle change the λ error shows whether the wall gave more or less than believed. Two learned
    scales, on X and on τ, updated over many events. This makes the *next* lift better, which is all feedback can do here.
 3. **Two trims, kept apart from it.** *Fast:* bounded, steady running, frozen while cut, changing or cold. *Learned:* a coarse table by speed and load, moved slowly by the fast one. It repairs air and injector
@@ -151,7 +182,7 @@ and pressure; key-off and restart in one run; port films that dry meanwhile. The
 
 | Setting | Now | Becomes |
 |---|---|---|
-| `film.most_from_wall` | curve, share of a charge | `film.sure_share` curve, 0-1 by wall °C; `film.leanest` λ |
+| `film.most_from_wall` | curve, share of a charge | **done:** `film.may_dry_faster` curve by wall °C; `film.leanest`, `film.richest` λ |
 | `injector.min_ms`, straight-line flow | scalar | `injector.open_ms` curve by mg; `injector.min_pulse_ms` |
 | `injector.dead_ms`, `dead_ms_per_bar` | curve and slope | `injector.dead_ms` table, V × bar |
 | `film.stick`, `film.dry_s` | curves by wall °C | the same, times `film.stick_load`, `film.dry_load`: tables, rpm × kPa, **all 1.0** until measured |
@@ -175,9 +206,9 @@ Unchanged: `ve`, `lambda`, `coolant_share`, `crank`, `after_start`, `warm_up`, `
 
 ## 7. Order
 
-1. **The wall rule**, `burnable_pct`, then the full suite, sabotage and margins. Then `overrun-cut` can merge.
-2. **Injector:** bench slope, then the curve, dead-time table and checks.
-3. **Return in steps:** `cut` in place of `no_fuel`.
+1. **The wall rule**, then the full suite, sabotage and margins. *Built.* Then `overrun-cut` can merge.
+2. **Injector:** bench slope, then the curve, dead-time table and checks; `burnable_pct`.
+3. **Return in steps:** `cut` in place of `no_fuel`, decided by the arbiter like any other request.
 4. **Heat soak:** bench, then charge temperature and hot restart.
 5. **`cal`: settings, storage, tuning link.** All shapes are now settled.
 6. **Closed loop:** fast trim, learned trim, then the learned wall.

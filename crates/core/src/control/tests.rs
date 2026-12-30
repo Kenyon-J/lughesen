@@ -22,7 +22,7 @@ pub fn cal() -> Calibration {
         injector: Injector { flow_mg_ms: 4.0, ref_bar: 3.0, rail_bar: 3.0, pressure: FuelPressure::ManifoldReferenced,
             dead_ms: curve(VOLTS, [3.2, 2.0, 1.25, 0.85, 0.7, 0.55, 0.47, 0.4]), dead_ms_per_bar: 0.03, min_ms: 0.4, max_duty: 0.75 },
         inj_end_btdc_deg: 400.0,
-        film: FilmCal { stick: curve(CLT, [0.0; 8]), dry_s: curve(CLT, [1.0; 8]), most_from_wall: curve(CLT, [1.0; 8]), rise_c: 0.0, rise_s: 1.0 }, dwell_ms: curve(VOLTS, [6.0, 3.8, 2.8, 2.2, 2.0, 1.8, 1.65, 1.5]),
+        film: FilmCal { stick: curve(CLT, [0.0; 8]), dry_s: curve(CLT, [1.0; 8]), may_dry_faster: curve(CLT, [3.0; 8]), leanest: 1.05, richest: 0.7, rise_c: 0.0, rise_s: 1.0 }, dwell_ms: curve(VOLTS, [6.0, 3.8, 2.8, 2.2, 2.0, 1.8, 1.65, 1.5]),
         crank: curve(CLT, [4.0, 3.0, 2.0, 1.5, 1.3, 1.15, 1.1, 1.05]), after_start: curve(CLT, [0.5, 0.4, 0.3, 0.2, 0.1, 0.05, 0.05, 0.05]),
         after_start_s: 10.0, warm_up: curve(CLT, [1.7, 1.5, 1.35, 1.2, 1.1, 1.03, 1.0, 1.0]),
         run_rpm: 400.0, crank_rpm: 200.0, flood_clear_pct: 90.0,

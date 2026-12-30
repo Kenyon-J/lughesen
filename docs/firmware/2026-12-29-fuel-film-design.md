@@ -12,9 +12,12 @@ the share that sticks and dries with its time constant. Before each injection:
 So the first injections of a cold start are several times the running amount and fall by themselves, an opening throttle gets extra
 fuel and a closing one gets less. No separate priming or acceleration table is needed for this part.
 
-* **Trust in the wall** is limited by a table (`most_from_wall`): all of a charge's fuel from a cold wall, 60 % from a warm one. A
-  warm wall dries in a few cycles. At 80 % an engine whose walls dry faster than tuned for went lean after the start and
-  stalled; at 40 % one whose walls hold more flooded.
+* **Doubt about the wall** (*changed 2026-12-30*). How fast a wall dries is a guess. So there is a second estimate that gets the same
+  injections and dries `may_dry_faster` times faster. If the two part, enough is injected that the charge is no leaner than `leanest`
+  by the fast one, but never so much that it is richer than `richest` by the expected one. A flooded port gets nothing. In steady
+  running they agree and the mixture is left alone. All three are settings. The earlier rule trusted a warm wall with at most 60 % of a charge's
+  fuel, and went on injecting into flooded ports. Why this one, and how it was chosen:
+  [fuelling review](2026-12-30-fuelling-architecture.md#1-throttle-snapped-shut).
 * **Shortest pulse:** half the injector's linear minimum. Below half of that, none. The earlier floor, just above the
   linear minimum, doubled the fuel after the start flare.
 * **Longest pulse:** 75 % of the engine cycle, so that the injector closes.
@@ -45,7 +48,7 @@ BOB, LS1, BP4W on the generic board. "Corners": every part and the film at min o
   the engines take at most 12 misfires from -20 °C (LS1).
 * **Closing the throttle at 5800 rpm** leaves too much fuel for up to a second (11–96 rich misfires on two of three engines at typ).
   Overrun fuel cut is the usual answer. *2026-12-29:* [it is there now](2026-12-29-overrun-design.md), for engines with a pedal sensor. It does not prevent the
-  first of them. *Corrected 2026-12-30:* their cause is the 60 % limit on trust in the wall, above; see the
+  first of them. *2026-12-30:* most came from the earlier limit on trust in the wall and are gone. From 5800 rpm the LS1 at typ still has 34; see the
   [fuelling review](2026-12-30-fuelling-architecture.md#1-throttle-snapped-shut).
 * **Half-warm walls unlike the tune** (50-65 °C, every film figure at its edge) can stall an engine that is revved and let go. See the
   [overrun design](2026-12-29-overrun-design.md#4-limits).

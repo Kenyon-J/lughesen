@@ -44,8 +44,19 @@ Steps from the architecture design. Each one leaves every bench test passing.
 | 3. Move the decoder, scheduler, sensors, tables and fuel film into it. The bench's engines now run on the whole structure, with results as before | done on the bench |
 | 4. Idle as the first feature (`docs/firmware/2026-12-29-idle-design.md`) | done on the bench |
 | 4b. Overrun fuel cut (`docs/firmware/2026-12-29-overrun-design.md`) | done on the bench |
-| 5. Settings schema, tuning link and storage | next |
-| 6. Throttle monitor, before any electronic throttle runs on an engine | planned |
+
+Then the fuelling, in the order of the review (`docs/firmware/2026-12-30-fuelling-architecture.md`):
+
+| Step | Status |
+|---|---|
+| 1. A better rule for how far the port-wall estimate is trusted: no rich misfires on a snapped-shut throttle, warm | done on the bench |
+| 2. Injector model with a curve for short pulses, on the bench first; least air that still burns | next |
+| 3. Fuel returns in steps after a cut: a depth of cut, decided like every other request | planned |
+| 4. Heat soak and hot restarts | planned |
+| 5. Settings schema, tuning link and storage | planned |
+| 6. Closed-loop fuelling, with learned trims and a learned wall | planned |
+| 7. Throttle monitor, before any electronic throttle runs on an engine | planned |
+| 8. Microcontroller and dev board (step 2 of the table above) | planned |
 
 ## Tier 0 — optional interim (not part of this firmware)
 
@@ -162,3 +173,4 @@ Steps from the architecture design. Each one leaves every bench test passing.
 - 2026-12-29: edges that fire while they are being withdrawn: found leaving a coil on unnoticed, fixed, and tested by letting them.
 - 2026-12-29: every cylinder, the sensors, tables and fuel film run in the structure; the one-cylinder skeleton is gone.
 - 2026-12-29: idle control and the electronic throttle, as requests for torque; on the bench, burn angles that depend on the charge.
+- 2026-12-30: fuelling reviewed against literature and production practice; port-wall doubt becomes a second, faster-drying estimate.

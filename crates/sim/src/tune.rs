@@ -150,8 +150,8 @@ fn calibration(d: &EngineData, inj: &InjectorSpec, coil: &CoilSpec, fuel: FuelSy
         },
         inj_end_btdc_deg: 400.0,
         film: FilmCal { stick: curve(WALL, WALL.map(|t| film.stick(t as f64))), dry_s: curve(WALL, WALL.map(|t| film.dry_s(t as f64))),
-            // warm: 0.4 floods engines whose walls hold more than tuned for, 0.8 stalls those whose walls dry faster
-            most_from_wall: curve(WALL, [1.0, 1.0, 1.0, 1.0, 1.0, 0.8, 0.6, 0.6]), rise_c: film.rise_k as f32, rise_s: film.rise_s as f32 },
+            // Estimates. Warm, 3 to 6 do about equally well: docs/firmware/2026-12-30-fuelling-architecture.md, section 1.
+            may_dry_faster: curve(WALL, [1.25, 1.25, 1.25, 1.25, 1.25, 4.8, 6.0, 6.0]), leanest: 1.1, richest: 0.7, rise_c: film.rise_k as f32, rise_s: film.rise_s as f32 },
         dwell_ms: curve(VOLTS, VOLTS.map(|v| typ_coil.time_to(amps, v as f64).unwrap_or(7.5e-3).min(7.5e-3) * 1e3)),
         // a little rich, for the first sparks
         crank: curve(CLT, CLT.map(|t| 1.1 * need(t as f64))),

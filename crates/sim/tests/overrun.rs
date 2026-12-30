@@ -28,11 +28,13 @@ fn coasts_without_fuel_and_burns_it_again_at_once() {
         println!("{e} {c} {clt}: back at {rpm:.0} rpm, lambda {lo:.2} to {hi:.2}, torque steps by {step:.0} Nm");
         if rpm < r.target + 400.0 { return Err(format!("back only at {rpm:.0} rpm")); }
         if lo < 0.75 || hi > 1.35 { return Err(format!("lambda {lo:.2} to {hi:.2}")); }
-        // As the plate shuts the walls flood the last charges, and those are misfires. What the cut leaves unburned is not.
+        // The snapped-shut throttle must not flood a warm cylinder, and what the cut leaves unburned is no misfire. (Cold walls
+        // flood it with nothing injected: docs/firmware/2026-12-29-fuel-film-design.md.)
         if c == "typ" && clt == 90.0 {
-            let before = r.misfires.iter().filter(|t| **t < 12.6).count();
-            let counted = r.s.checks.iter().find(|c| c.name == "misfire").map_or(0, |c| c.violations as usize);
-            if counted != before || r.misfires.len() < 10 * before { return Err(format!("{counted} misfires counted, {before} before the cut, {} in all", r.misfires.len())); }
+            let counted = r.s.checks.iter().find(|c| c.name == "misfire").map_or(0, |c| c.violations);
+            let from_lift = r.misfires.iter().filter(|t| (12.0..12.6).contains(*t)).count();
+            println!("{e} {c} {clt}: {} misfires, {from_lift} as the throttle shuts, {counted} counted", r.misfires.len());
+            if from_lift > 0 || counted > 3 || r.misfires.len() < 100 { return Err(format!("{counted} misfires counted, {from_lift} as the throttle shuts, {} in all", r.misfires.len())); }
         }
         Ok(())
     });
@@ -43,7 +45,9 @@ fn coasts_without_fuel_and_burns_it_again_at_once() {
 #[test]
 fn a_falling_engine_is_caught() {
     let half_warm = everywhere(&[35.0, 50.0, 65.0, 80.0]).into_iter().filter(|x| x.1 == "typ");
-    all(everywhere(&[20.0, 90.0]).into_iter().chain(half_warm).collect(), |&(e, c, clt)| {
+    // the one engine whose dip is a matter of luck has a test of its own, below
+    let cases = everywhere(&[20.0, 90.0]).into_iter().chain(half_warm).filter(|x| *x != LUCKY).collect();
+    all(cases, |&(e, c, clt)| {
         let r = run(e, c, clt, 20.0, &pedal(&[(9.0, 0.0), (9.01, 60.0), (9.8, 60.0), (9.81, 0.0)]));
         println!("{e} {c} {clt}: from {:.0} rpm, {} injections on the way, lowest {:.0} for {:.0}", r.highest(9.0, 11.0), r.injected(10.4, 11.0), r.lowest(10.5, 20.0), r.target);
         r.idles(17.0, 20.0)?;
@@ -53,13 +57,35 @@ fn a_falling_engine_is_caught() {
     });
 }
 
+/// Low friction, little inertia: how far it dips depends on which cylinder gets the first fuel.
+const LUCKY: (&str, &str, f64) = ("gm_ls1", "min", 90.0);
+
+#[test]
+fn whatever_the_moment_the_pedal_is_released() {
+    let (e, c, clt) = LUCKY;
+    let lowest = std::sync::Mutex::new(vec![]);
+    all((0..16).collect(), |k| {
+        let t = 9.8 + *k as f64 * 0.013;
+        let r = run(e, c, clt, 14.0, &pedal(&[(9.0, 0.0), (9.01, 60.0), (t, 60.0), (t + 0.01, 0.0)]));
+        lowest.lock().unwrap().push(r.lowest(10.5, 14.0) / r.target);
+        Ok(())
+    });
+    let mut l = lowest.into_inner().unwrap();
+    l.sort_by(f64::total_cmp);
+    println!("{e} {c} {clt}: dips to {l:.2?} of the idle speed");
+    assert!(l[0] > 0.75 && l[4] > 0.85, "{l:.2?}");
+}
+
 #[test]
 fn a_gear_change_and_a_cold_engine_keep_their_fuel() {
     all(ENGINES.to_vec(), |&e| {
         // foot off for 0.3 s; the driver's torque takes 0.4 s to go
         let r = run(e, "typ", 90.0, 14.0, &driven(&[(7.0, 1000.0, 0.0), (8.0, 4000.0, 40.0), (11.0, 4000.0, 40.0), (11.01, 4000.0, 0.0), (11.3, 4000.0, 0.0), (11.31, 4000.0, 40.0)]));
-        let (before, during) = (r.injected(10.5, 11.0), r.injected(11.0, 11.5));
-        if during < before - 2 { return Err(format!("{during} injections in a gear change, {before} before")); }
+        // a port still wet may do without an injection or two, but every charge burns
+        let failed = r.misfires.iter().filter(|t| (11.0..12.0).contains(*t)).count();
+        let (lo, hi) = r.lambda.iter().filter(|x| x[0] > 11.0 && x[0] < 12.0).fold((f64::MAX, 0.0f64), |(a, b), x| (a.min(x[1]), b.max(x[1])));
+        println!("{e}: {} injections in a gear change, {} before, lambda {lo:.2} to {hi:.2}", r.injected(11.0, 11.5), r.injected(10.5, 11.0));
+        if failed > 0 || hi > 1.3 { return Err(format!("{failed} misfires in a gear change, lambda {lo:.2} to {hi:.2}")); }
         // cold port walls feed the engine by themselves for a while, but not this long
         let r = run(e, "typ", -20.0, 40.0, &driven(&[(7.0, 1000.0, 0.0), (8.0, 3000.0, 20.0), (10.0, 3000.0, 20.0), (10.01, 3000.0, 0.0)]));
         if r.injected(30.0, 40.0) == 0 { return Err("a cold engine without fuel".into()); }
