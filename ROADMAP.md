@@ -59,6 +59,13 @@ Then the fuelling, in the order of the review (`docs/firmware/2026-12-30-fuellin
 | 7. Throttle monitor, before any electronic throttle runs on an engine; also a limit on the opening at a start, which thin air can drive fully open; and how long the least air may hold up torque after the foot comes off (268 Nm after 0.5 s on the LS1 at 20 °C) | planned |
 | 8. Microcontroller and dev board (step 2 of the table above) | planned |
 
+Open points, each with the step before which it must be settled:
+
+- **Before step 6:** a second, short injection for a cylinder whose first was over before the throttle was stabbed open. The base tune ends injection 400° before TDC, so up to about 200° are left before the intake valve closes.
+- **Before step 8:** handlers that take time on the bench. They take none today. With 2 µs for Edge, 20 µs for Angle and 300 µs for Control, eight cylinders at 8000-9000 rpm and injectors open 80 % of the time: do six compare slots
+  still place the sparks within 2 µs?
+- **Before step 8:** the microcontroller crate must stay out of a plain `cargo test` (`default-members`), and the description of *a* board apart from that of *the* Lughesen board, so that other boards can run this firmware.
+
 ## Tier 0 — optional interim (not part of this firmware)
 
 | Item | Depends on | Status |

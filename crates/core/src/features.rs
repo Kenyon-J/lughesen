@@ -1,4 +1,4 @@
-//! The features in this firmware. Adding one is a folder and a line in the list below; removing one is the reverse.
+//! The features in this firmware. Adding one is a file and a line in the list below; removing one is the reverse.
 use crate::{facts::Facts, request::{Decision, Id, Request}};
 
 /// Facts in, request out. A feature may see the last decision, never another feature.
