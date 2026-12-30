@@ -55,7 +55,8 @@ Then the fuelling, in the order of the review (`docs/firmware/2026-12-30-fuellin
 | 4. Heat soak and hot restarts (`docs/firmware/2026-12-30-hot-restart-design.md`) | done on the bench; what is known at shut-off is stored with step 5 |
 | 4a. Last changes of shape before the settings freeze (`docs/firmware/2026-12-30-fuelling-architecture.md`, section 6); CI | done on the bench |
 | 5a. Settings: declared once with unit, range, page, level and origin; every model can be switched off; the spark of best torque (`docs/firmware/2026-12-30-settings-design.md`) | done on the bench |
-| 5b. Why there is no fuel, or no spark; two logs: the latest of everything for gauges, and every input of every millisecond for replay, crank tooth times included | next |
+| 5b. Why there is no fuel, or no spark; two logs: the latest of everything for gauges, and every input of every millisecond for replay, crank tooth times included (`docs/firmware/2026-12-30-status-and-logs-design.md`) | done on the bench; written to a card with 5c |
+| 5b′. Throttle controller: follows a moving target without lag or overshoot, and stores no force against a stop; then the last of the torque opens the plate gradually. Today it shakes with the pedal on the floor and the engine slow (same document, section 5) | next |
 | 5c. Storage, with choices kept by name and not by their place in a list; the generated `.ini`, the tuning link | planned |
 | 5d. For the first start: a spark held at a fixed angle, earlier or later than the table's and idle's, within the outer limits; single outputs tested, only while no crank tooth comes; both gone at key-off. Features that are only watched, and do not learn | planned |
 | 6. Closed-loop fuelling, with learned trims and a learned wall | planned |
@@ -196,3 +197,4 @@ Open points, each with the step before which it must be settled:
 - 2026-12-30: injectors flow more on short pulses, on the bench and in the firmware; the arbiter gets a floor under the air, so a snapped-shut throttle no longer floods cold engines.
 - 2026-12-30: a fuel cut has a depth, and the arbiter picks the cylinders; after coasting they get their fuel back one at a time.
 - 2026-12-30: ideas from production ECUs weighed. First misfire detection, then modelled exhaust temperature, and learned octane together with knock control.
+- 2026-12-30: the firmware says why there is no spark or no fuel, and remembers the last failed start; logged drives run again bit for bit on the bench. Flood clear goes by the pedal.

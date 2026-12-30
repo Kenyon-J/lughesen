@@ -36,7 +36,7 @@ pub fn at_every_access(mut scenario: impl FnMut() -> (Isr, Box<dyn FnOnce()>)) -
 pub struct AtomicU32(core::sync::atomic::AtomicU32);
 
 impl AtomicU32 {
-    pub fn new(v: u32) -> Self { AtomicU32(core::sync::atomic::AtomicU32::new(v)) }
+    pub const fn new(v: u32) -> Self { AtomicU32(core::sync::atomic::AtomicU32::new(v)) }
     pub fn load(&self, o: Ordering) -> u32 { interruption_point(); self.0.load(o) }
     pub fn store(&self, v: u32, o: Ordering) { interruption_point(); self.0.store(v, o) }
     pub fn swap(&self, v: u32, o: Ordering) -> u32 { interruption_point(); self.0.swap(v, o) }

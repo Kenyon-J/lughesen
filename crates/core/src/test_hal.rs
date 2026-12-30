@@ -9,6 +9,7 @@ pub struct Hal {
     pub log: Vec<(u32, OutputId, bool)>,
     pub most: usize,
     pub kicks: u32,
+    pub baro_kpa: Option<f32>,
 }
 
 impl Hal {
@@ -19,7 +20,7 @@ impl Timebase for Hal {
     fn tick_hz(&self) -> u32 { 1_000_000 }
 }
 impl WallClock for Hal { fn clock_s(&self) -> Option<u32> { Some(self.now / 1_000_000) } }
-impl Barometer for Hal { fn baro_kpa(&self) -> Option<f32> { None } }
+impl Barometer for Hal { fn baro_kpa(&self) -> Option<f32> { self.baro_kpa } }
 impl OutputScheduler for Hal {
     fn schedule(&mut self, slot: Slot, out: OutputId, level: Level, at: Ticks) -> Result<(), ScheduleError> {
         assert!(at.is_ahead_of(self.now()), "scheduled in the past");

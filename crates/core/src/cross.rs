@@ -59,6 +59,7 @@ impl Words<1> for u32 {
 struct Cells<const N: usize>([AtomicU32; N]);
 
 impl<const N: usize> Cells<N> {
+    const fn zero() -> Self { Cells([const { AtomicU32::new(0) }; N]) }
     fn new(w: [u32; N]) -> Self { Cells(w.map(AtomicU32::new)) }
     fn load(&self) -> [u32; N] { core::array::from_fn(|i| self.0[i].load(Relaxed)) }
     fn store(&self, w: [u32; N]) { for (c, w) in self.0.iter().zip(w) { c.store(w, Relaxed) } }
@@ -78,8 +79,15 @@ pub struct NewestWriter<'a, T, From, To, const N: usize>(&'a Newest<T, From, To,
 pub struct NewestReader<'a, T, From, To, const N: usize>(&'a Newest<T, From, To, N>);
 
 impl<T: Words<N>, From: Level, To: Level, const N: usize> Newest<T, From, To, N> {
+    const DOWNWARD: () = assert!(From::PRIORITY > To::PRIORITY, "a Newest carries data to a lower priority; use a Handover");
+
+    /// Beginning with the value whose words are all 0.
+    pub const fn zero() -> Self {
+        let () = Self::DOWNWARD;
+        Newest { seq: AtomicU32::new(0), value: Cells::zero(), names: PhantomData }
+    }
     pub fn new(v: T) -> Self {
-        const { assert!(From::PRIORITY > To::PRIORITY, "a Newest carries data to a lower priority; use a Handover") }
+        let () = Self::DOWNWARD;
         Newest { seq: AtomicU32::new(0), value: Cells::new(v.to_words()), names: PhantomData }
     }
     pub fn split(&mut self) -> (NewestWriter<'_, T, From, To, N>, NewestReader<'_, T, From, To, N>) {
@@ -155,10 +163,10 @@ pub struct QueueReader<'a, T, From, To, const N: usize, const LEN: usize>(&'a Qu
 
 impl<T: Words<N>, From: Level, To: Level, const N: usize, const LEN: usize> Queue<T, From, To, N, LEN> {
     #[allow(clippy::new_without_default)]
-    pub fn new() -> Self {
+    pub const fn new() -> Self {
         const { assert!(LEN.is_power_of_two(), "the counters wrap, so the length must be a power of two") }
         Queue { pushed: AtomicU32::new(0), popped: AtomicU32::new(0), lost: AtomicU32::new(0),
-            slots: core::array::from_fn(|_| Cells::new([0; N])), names: PhantomData }
+            slots: [const { Cells::zero() }; LEN], names: PhantomData }
     }
     pub fn split(&mut self) -> (QueueWriter<'_, T, From, To, N, LEN>, QueueReader<'_, T, From, To, N, LEN>) {
         (QueueWriter(self), QueueReader(self))

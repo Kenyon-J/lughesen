@@ -46,7 +46,12 @@ pub struct Pulse {
     pub ms: f32,
     /// What it gives.
     pub fuel_mg: f32,
+    pub held: Held,
 }
+
+/// Whether a pulse is as long as was asked for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Held { #[default] No, Shortest, Longest }
 
 impl Injector {
     /// Pressure across the injector, bar.
@@ -67,8 +72,9 @@ impl Injector {
         let longest = self.max_duty * cycle_s * 1e3 - dead;
         // too fast, or too little battery, to open and close at all
         if longest < self.shortest_ms { return Pulse::default(); }
+        let held = if open < self.shortest_ms { Held::Shortest } else if open > longest { Held::Longest } else { Held::No };
         let open = open.clamp(self.shortest_ms, longest);
-        Pulse { ms: dead + open, fuel_mg: self.fuel_in(open) * more_flow }
+        Pulse { held, ms: dead + open, fuel_mg: self.fuel_in(open) * more_flow }
     }
 
     /// Flow against that at the reference pressure.

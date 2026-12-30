@@ -3,7 +3,7 @@
 //! wideband driver.
 use crate::boardfile::Board;
 use lughesen_board::{self as lb, Level};
-use lughesen_core::{capture::Capture, cal::Switch, decoder::{CamCal, CamWheel, Decoder, Edge, TriggerCal}, pipeline::{Pipeline, PipelineConfig},
+use lughesen_core::{capture::Capture, cal::Switch, decoder::{CamCal, CamWheel, Decoder, Edge, TriggerCal}, log::{Gauges, Inputs, Log, LogOut}, pipeline::{Pipeline, PipelineConfig},
     planner::{Planner, PlannerConfig}, scheduler::{Cylinder, MAX_CYLINDERS, Plan, Scheduler, SchedulerConfig}, turn::TurnConfig,
     wires::Wires};
 use lughesen_hal::*;
@@ -42,6 +42,19 @@ pub struct StubConfig {
     pub wideband: Option<crate::stub_wb::WbDriver>,
     /// Sensors and tables set the plan instead of the fixed values above.
     pub tune: Option<std::sync::Arc<crate::tune::Tune>>,
+    /// Keep both logs of the core for after the run.
+    pub keep_log: bool,
+}
+
+/// What whoever writes the logs would have on the card.
+#[derive(Default)]
+pub struct Kept {
+    pub inputs: Vec<Inputs>,
+    /// After each step.
+    pub gauges: Vec<Gauges>,
+    /// Crank and cam edges.
+    pub teeth: Vec<lughesen_core::wires::Event>,
+    pub lost: u32,
 }
 
 /// Knock windows: `start_atdc..end_atdc` after each cylinder's TDC on the channel whose cylinders include it.
@@ -62,7 +75,7 @@ impl Default for StubConfig {
         StubConfig { cylinders: 8, teeth: 36, missing: 1, advance_deg: 10.0, dwell_us: 3000.0, inj_us: 3000.0, ign_delay_us: 0.0,
             inj_end_btdc_deg: 400.0, kick_every_ms: 20, readback_every_ms: 10, settle_us: 100.0,
             tdc_deg: (0..8).map(|i| i as f64 * 90.0).collect(), rev0_tooth_deg: 0.0, cam_deg: 650.0, crank_falling: false, crank_delay_us: 0.0, planned_fuel_mg: None,
-            firing_order: (1..=8).collect(), knock: None, wideband: None, tune: None }
+            firing_order: (1..=8).collect(), knock: None, wideband: None, tune: None, keep_log: false }
     }
 }
 
@@ -87,6 +100,7 @@ struct Parts {
     planner: Planner<'static>,
     /// None: the plan is fixed and nothing changes it.
     pipeline: Option<Pipeline<'static>>,
+    log: LogOut<'static>,
 }
 
 fn supply_channel() -> AnalogId { AnalogId::find("SENS5V_SNS").expect("a sensor supply monitor") }
@@ -101,6 +115,7 @@ pub struct StubFirmware {
     rb: Vec<OutputId>,
     /// Set at `init`; none for a wheel the decoder does not know (the plant is driven by the ideal ECU).
     parts: Option<Parts>,
+    kept: Kept,
     ms: u32,
     mismatch: Vec<u8>,
     detected: Vec<bool>,
@@ -122,6 +137,7 @@ impl StubFirmware {
             cam: InputId::find("TRIG_CAM1"),
             rb: board.readback_order.iter().map(|&i| OutputId(board.outputs[i].id as u8)).collect(),
             parts: None,
+            kept: Kept::default(),
             ms: 0,
             mismatch: vec![0; 32],
             detected: vec![false; 32],
@@ -168,6 +184,15 @@ impl StubFirmware {
     /// The scheduler, once `init` has run.
     pub fn scheduler(&self) -> Option<&Scheduler> { self.parts.as_ref().map(|p| p.planner.scheduler()) }
 
+    /// What the pipeline of this run is made from: with the logged inputs, all it takes to run the drive again.
+    pub fn pipeline_config(&self, t: &crate::tune::Tune) -> PipelineConfig {
+        PipelineConfig { inputs: t.inputs, tune: lughesen_core::tune::Tune { trigger: self.cfg.trigger(), ..t.settings }, kept: t.kept, kick_every: self.cfg.kick_every_ms as u8 }
+    }
+
+    pub fn config(&self) -> &StubConfig { &self.cfg }
+
+    pub fn kept(&self) -> &Kept { &self.kept }
+
     /// The pipeline, once `init` has run and when the run uses it.
     pub fn pipeline(&self) -> Option<&Pipeline<'static>> { self.parts.as_ref().and_then(|p| p.pipeline.as_ref()) }
 
@@ -210,17 +235,16 @@ impl<H: Hal> Firmware<H> for StubFirmware {
             };
             let turn = self.cfg.tune.as_ref().map_or(TurnConfig { window_deg: 720.0, map: None, sensor_supply: supply_channel() }, |t| t.settings.sensors.turn(&t.inputs, t.settings.engine.cylinders));
             // one firmware per run, for the length of the run
-            let ends = Box::leak(Box::<Wires>::default()).split();
-            let kick_every = self.cfg.kick_every_ms as u8;
+            let ends = Box::leak(Box::<Wires>::default()).split(Box::leak(Box::new(Log::new())));
             let pipeline = if let Some(t) = &self.cfg.tune {
-                Some(Pipeline::new(PipelineConfig { inputs: t.inputs, tune: lughesen_core::tune::Tune { trigger, ..t.settings }, kept: t.kept, kick_every }, ends.control).expect("a calibration the core accepts"))
+                Some(Pipeline::new(self.pipeline_config(t), ends.control).expect("a calibration the core accepts"))
             } else {
-                let (_, mut plan) = ends.control;
+                let (_, mut plan, _) = ends.control;
                 plan.write([Plan { advance_deg: self.cfg.advance_deg as f32, dwell_ticks: ticks(self.cfg.dwell_us),
                     inj_end_btdc_deg: self.cfg.inj_end_btdc_deg as f32, inj_ticks: ticks(self.cfg.inj_us), fuel_mg: self.cfg.planned_fuel_mg }; MAX_CYLINDERS]);
                 None
             };
-            self.parts = Some(Parts { capture: Capture::new(ends.edge), pipeline,
+            self.parts = Some(Parts { log: ends.service, capture: Capture::new(ends.edge), pipeline,
                 planner: Planner::new(PlannerConfig { decoder, scheduler, turn }, &cyl, ends.angle).expect("a wheel and a schedule the core supports") });
         }
         for o in lb::INJ.iter().chain(&lb::IGN).chain(&lb::LS).chain(&lb::HS) {
@@ -258,6 +282,12 @@ impl<H: Hal> Firmware<H> for StubFirmware {
         if let Some(p) = &mut self.parts {
             if let Some(pipeline) = &mut p.pipeline { pipeline.step(hal); }
             p.planner.run(hal);
+            if self.cfg.keep_log && p.pipeline.is_some() {
+                self.kept.gauges.push(p.log.gauges.read());
+                while let Some(i) = p.log.inputs.pop() { self.kept.inputs.push(i); }
+                while let Some(e) = p.log.teeth.pop() { self.kept.teeth.push(e); }
+                self.kept.lost = p.log.inputs.lost() + p.log.teeth.lost();
+            }
         }
         // running: synced (the decoder drops sync when the teeth stop) and above cranking speed
         let rpm = self.rpm(hal.tick_hz());

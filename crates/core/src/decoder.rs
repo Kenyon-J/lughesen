@@ -1,5 +1,6 @@
 //! Crank and cam decoder: missing-tooth crank wheel plus one cam pulse per cycle.
 //! Design and the measurements behind it: docs/firmware/2026-12-29-crank-decoder-design.md.
+use crate::status::Sync;
 use lughesen_cal::{Switch, choice, settings};
 use lughesen_hal::{Level, Ticks};
 
@@ -331,6 +332,13 @@ impl Decoder {
         self.apply_cam(rel);
     }
 
+    /// As new, but for the counters: they never go back.
+    pub fn start_again(&mut self) {
+        let mut counters = self.counters;
+        if self.synced() { bump(&mut counters.sync_losses); }
+        if let Ok(new) = Decoder::new(self.cfg) { *self = Decoder { counters, ..new }; }
+    }
+
     fn lose(&mut self, r: LossReason) -> Event {
         let was = self.synced();
         self.gaps = 0;
@@ -476,6 +484,15 @@ impl Decoder {
 
     /// Crank edges keep coming, whether or not they make sense yet.
     pub fn turning(&self) -> bool { self.last.is_some() }
+
+    pub fn sync(&self) -> Sync {
+        match (self.turning(), self.synced(), self.rev) {
+            (false, ..) => Sync::Still,
+            (_, false, _) => Sync::Teeth,
+            (_, _, None) => Sync::Crank,
+            _ => Sync::Cycle,
+        }
+    }
 
     /// In step with the wheel. Positions may still be withheld for a moment, while the tooth count is in doubt.
     pub fn synced(&self) -> bool { self.gaps >= self.cfg.gaps_to_sync }

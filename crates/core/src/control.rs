@@ -1,7 +1,7 @@
 //! The engine by its tables: what the readings mean (`judge`), what the tables want (`propose`), and the pulses that give
 //! it (`plan`). The pipeline calls them in that order.
 //! Design: docs/firmware/2026-12-29-tables-design.md.
-use crate::{facts::{EngineState, Facts}, film::{Film, FilmCal}, heat::{AtShutOff, Heat, HeatCal}, injector::{Injector, Pulse}, request::{Offer, cut_order}, scheduler::{Cylinder, MAX_CYLINDERS, Plan}, sensors::Readings, table::{Curve, Table, solve}};
+use crate::{facts::{EngineState, Facts}, film::{Film, FilmCal}, heat::{AtShutOff, Heat, HeatCal}, injector::{Held, Injector, Pulse}, request::{Offer, cut_order}, scheduler::{Cylinder, MAX_CYLINDERS, Plan}, sensors::Readings, table::{Curve, Table, solve}};
 use lughesen_cal::{Switch, choice, settings};
 use lughesen_hal::OutputId;
 
@@ -113,7 +113,7 @@ settings! {
         pub run_rpm: f32 ["rpm", 100.0..=2000.0],
         /// It is being cranked again when slower than this.
         pub crank_rpm: f32 ["rpm", 30.0..=1000.0],
-        /// Throttle beyond this while cranking: no fuel, to clear a flooded engine. Above 100: never.
+        /// Pedal, or a throttle on a cable, beyond this while cranking: no fuel, to clear a flooded engine. Above 100: never.
         pub flood_clear_pct: f32 ["%", 1.0..=101.0],
     }
     rules(s) {
@@ -159,6 +159,9 @@ pub struct Demand {
     pub inj_ms: f32,
     pub advance_deg: f32,
     pub dwell_ms: f32,
+    /// No fuel on purpose, to clear a flooded engine.
+    pub clearing: bool,
+    pub held: Held,
 }
 
 pub struct Controller {
@@ -276,13 +279,13 @@ impl Controller {
             let left = (1.0 - f.running_s / c.after_start_s).max(0.0);
             c.warm_up.at(r.clt_c) * (1.0 + c.after_start.at(r.clt_c) * left)
         };
-        let clearing = cranking && r.tps_pct.is_some_and(|t| t > c.flood_clear_pct);
+        let clearing = cranking && r.pedal_pct.or(r.tps_pct).is_some_and(|p| p > c.flood_clear_pct);
         let fuel_mg = if clearing { 0.0 } else { f.air_mg / (c.stoich_afr * lambda) * enrichment };
 
         (self.battery_v, self.cycle_s) = (r.battery_v, 120.0 / r.rpm);
         let pulse = self.pulse(fuel_mg);
         self.now = Demand { lambda, enrichment, fuel_mg: pulse.fuel_mg, inj_ms: pulse.ms, advance_deg: c.advance.at(r.rpm, f.map_kpa),
-            dwell_ms: c.dwell_ms.at(r.battery_v) };
+            dwell_ms: c.dwell_ms.at(r.battery_v), clearing, held: pulse.held };
         self.now
     }
 
@@ -352,6 +355,15 @@ impl Controller {
         let flow = self.heat.as_ref().map_or(1.0, |h| h.flow(self.air_c(r), r.clt_c));
         let p = i.pulse(fuel_mg / flow, i.across_bar(self.facts.map_kpa, self.baro_kpa), self.battery_v, self.cycle_s);
         Pulse { fuel_mg: p.fuel_mg * flow, ..p }
+    }
+
+    pub fn demand(&self) -> &Demand { &self.now }
+    pub fn cylinders(&self) -> u8 { self.cal.cylinders }
+    pub fn baro_kpa(&self) -> f32 { self.baro_kpa }
+
+    /// Some cylinder's fuel is set by how much its port wall may have dried, not by how much it is expected to have.
+    pub fn walls_in_doubt(&self) -> bool {
+        self.film.as_ref().is_some_and(|f| (0..self.cal.cylinders as usize).any(|i| f.in_doubt(i, self.now.fuel_mg, self.cycle_s, self.lead())))
     }
 
     /// The pulse for cylinder `i`: the demand, corrected for the fuel on its port wall.

@@ -64,7 +64,7 @@ fn hal(vs: f32) -> Hal {
     h
 }
 
-fn run(s: &mut Sensors, h: &mut Hal, ms: u32) -> Readings { for _ in 0..ms { s.on_tick(h, &Turn::default(), None); } s.readings() }
+fn run(s: &mut Sensors, h: &mut Hal, ms: u32) -> Readings { for _ in 0..ms { s.on_tick(&Raw::read(h, &inputs()), h, &Turn::default(), None); } s.readings() }
 
 #[test]
 fn values_do_not_depend_on_the_sensor_supply() {
@@ -136,7 +136,7 @@ fn a_turning_engine_gives_the_mean_over_the_window() {
     let (mut s, mut h) = (sensors(), hal(5.0));
     let mut turn = Turn { teeth: 0, rpm: 900.0, map: Some(Share { mean: share(3.0), low: share(1.0), high: share(4.5) }) };
     let mut run = |s: &mut Sensors, turn: &mut Turn, ms: u32, teeth: u32| {
-        for _ in 0..ms { turn.teeth = turn.teeth.wrapping_add(teeth); s.on_tick(&mut h, turn, None); }
+        for _ in 0..ms { turn.teeth = turn.teeth.wrapping_add(teeth); s.on_tick(&Raw::read(&h, &inputs()), &mut h, turn, None); }
         s.readings()
     };
     let r = run(&mut s, &mut turn, 100, 1);
@@ -155,15 +155,15 @@ fn a_reading_below_range_is_believed_only_in_deep_vacuum() {
     let (mut s, mut h) = (sensors(), hal(5.0));
     run(&mut s, &mut h, 200);
     h.adc[id("AN1").0 as usize] = 5;
-    for _ in 0..1000 { s.on_tick(&mut h, &Turn::default(), Some(15.0)); }
+    for _ in 0..1000 { s.on_tick(&Raw::read(&h, &inputs()), &mut h, &Turn::default(), Some(15.0)); }
     let r = s.readings().map_kpa.unwrap();
     assert!((r - 13.8).abs() < 0.1 && h.faults.is_empty(), "{r}: the bottom of the range (0.2 V), and no fault");
-    for _ in 0..60 { s.on_tick(&mut h, &Turn::default(), Some(40.0)); }
+    for _ in 0..60 { s.on_tick(&Raw::read(&h, &inputs()), &mut h, &Turn::default(), Some(40.0)); }
     assert_eq!((s.readings().map_kpa, h.faults.as_slice()), (None, ["AN1"].as_slice()), "the throttle says 40 kPa");
     // above the range is always a fault
     let (mut s, mut h) = (sensors(), hal(5.0));
     h.adc[id("AN1").0 as usize] = 4095;
-    for _ in 0..60 { s.on_tick(&mut h, &Turn::default(), Some(15.0)); }
+    for _ in 0..60 { s.on_tick(&Raw::read(&h, &inputs()), &mut h, &Turn::default(), Some(15.0)); }
     assert_eq!(h.faults, ["AN1"]);
 }
 

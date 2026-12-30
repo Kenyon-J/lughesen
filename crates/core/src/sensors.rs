@@ -246,13 +246,13 @@ struct Channel {
 impl Channel {
     fn new(cfg: SensorConfig) -> Self { Channel { cfg, value: None, past: [0.0; HISTORY], count: 0, faulty: false } }
 
-    fn read<H: Adc>(&self, hal: &H, supply_pin_share: f32) -> (f32, bool) {
-        self.cfg.convert(hal.adc(self.cfg.input.ch) as f32 / COUNTS * self.cfg.input.fe.gain() / supply_pin_share)
+    fn read(&self, raw: u16, supply_pin_share: f32) -> (f32, bool) {
+        self.cfg.convert(raw as f32 / COUNTS * self.cfg.input.fe.gain() / supply_pin_share)
     }
 
     /// Every millisecond. Between the first bad reading and the fault report the last good value stands.
-    fn tick<H: Adc + Telemetry>(&mut self, hal: &mut H, supply: f32) {
-        let (x, ok) = self.read(hal, supply);
+    fn tick(&mut self, raw: u16, hal: &mut impl Telemetry, supply: f32) {
+        let (x, ok) = self.read(raw, supply);
         if ok == self.faulty {
             self.count += 1;
             if !ok && self.count == 1 && self.value.is_some() { self.value = Some(self.past[HISTORY - 1]); }
@@ -299,6 +299,25 @@ pub struct SensorInputs {
     pub pedal: Option<AnalogInput>,
     pub clt: Option<AnalogInput>,
     pub iat: Option<AnalogInput>,
+}
+
+/// The converters' counts, by sensor. 0 for one that is not connected.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Raw {
+    pub sensor_supply: u16,
+    pub battery: u16,
+    pub map: u16,
+    pub tps: u16,
+    pub pedal: u16,
+    pub clt: u16,
+    pub iat: u16,
+}
+
+impl Raw {
+    pub fn read(hal: &impl Adc, at: &SensorInputs) -> Raw {
+        let of = |i: Option<AnalogInput>| i.map_or(0, |i| hal.adc(i.ch));
+        Raw { sensor_supply: hal.adc(at.sensor_supply.ch), battery: hal.adc(at.battery.ch), map: of(at.map), tps: of(at.tps), pedal: of(at.pedal), clt: of(at.clt), iat: of(at.iat) }
+    }
 }
 
 /// Sensor values, already replaced where a fallback exists.
@@ -373,12 +392,14 @@ impl Sensors {
             battery: None, battery_bad: 0, supply_bad: 0, supply: 5.0 / inputs.adc_vref, teeth: 0, map_mean: None, deep_vacuum: None, rpm: 0.0, still_ms: STILL_MS, inputs, cal })
     }
 
+    pub fn inputs(&self) -> &SensorInputs { &self.inputs }
+
     /// Volts at the connector.
-    fn volts<H: Adc>(&self, hal: &H, s: &SupplyConfig) -> f32 { hal.adc(s.ch) as f32 / COUNTS * self.inputs.adc_vref * s.fe.gain() }
+    fn volts(&self, raw: u16, s: &SupplyConfig) -> f32 { raw as f32 / COUNTS * self.inputs.adc_vref * s.fe.gain() }
 
     /// Every millisecond. `turn`: the latest from Angle. `expected_map_kpa`: what throttle and speed suggest, if known.
-    pub fn on_tick<H: Adc + Telemetry>(&mut self, hal: &mut H, turn: &Turn, expected_map_kpa: Option<f32>) {
-        let v = self.volts(hal, &self.inputs.sensor_supply);
+    pub fn on_tick<H: Telemetry>(&mut self, raw: &Raw, hal: &mut H, turn: &Turn, expected_map_kpa: Option<f32>) {
+        let v = self.volts(raw.sensor_supply, &self.inputs.sensor_supply);
         let report = |bad: &mut u16, ok: bool, ch, hal: &mut H| {
             *bad = if ok { 0 } else { bad.saturating_add(1) };
             if *bad == FAULT_MS { hal.note(Note::SensorFault { ch }); }
@@ -387,7 +408,7 @@ impl Sensors {
         report(&mut self.supply_bad, supply_ok, self.inputs.sensor_supply.ch, hal);
         if supply_ok { self.supply = v / self.inputs.adc_vref; }
 
-        let v = self.volts(hal, &self.inputs.battery);
+        let v = self.volts(raw.battery, &self.inputs.battery);
         let ok = in_range(v, self.inputs.battery.valid);
         report(&mut self.battery_bad, ok, self.inputs.battery.ch, hal);
         if ok {
@@ -400,13 +421,15 @@ impl Sensors {
             let share = self.supply;
             self.deep_vacuum = match (&self.map, expected_map_kpa) {
                 (Some(m), Some(expected)) if !m.faulty => m.cfg.transfer.kpa_at(m.cfg.valid.0).filter(|&bottom| {
-                    let (x, ok) = m.read(hal, share);
+                    let (x, ok) = m.read(raw.map, share);
                     !ok && x < bottom + 1.0 && expected < bottom + DEEP_VACUUM_KPA
                 }),
                 _ => None,
             };
-            if self.deep_vacuum.is_none() && let Some(m) = &mut self.map { m.tick(hal, share); }
-            for c in [&mut self.tps, &mut self.pedal, &mut self.clt, &mut self.iat].into_iter().flatten() { c.tick(hal, share); }
+            if self.deep_vacuum.is_none() && let Some(m) = &mut self.map { m.tick(raw.map, hal, share); }
+            for (c, raw) in [(&mut self.tps, raw.tps), (&mut self.pedal, raw.pedal), (&mut self.clt, raw.clt), (&mut self.iat, raw.iat)] {
+                if let Some(c) = c { c.tick(raw, hal, share); }
+            }
         }
         self.follow(turn);
     }

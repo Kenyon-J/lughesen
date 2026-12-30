@@ -16,7 +16,7 @@ struct Rig {
 
 impl Rig {
     fn new(rpm: f64, plan: Plan) -> Rig {
-        let mut ends = Box::leak(Box::<Wires>::default()).split();
+        let mut ends = Box::leak(Box::<Wires>::default()).split(Box::leak(Box::new(crate::log::Log::new())));
         ends.control.1.write([plan; MAX_CYLINDERS]);
         let decoder = DecoderConfig { teeth: 36, missing: 1, first_tooth_deg: 0.0, cam: Some(CamConfig { angle_deg: 200.0, tol_deg: 30.0 }),
             gaps_to_sync: 2, sensor_delay_ticks: 0, stall_ticks: 100_000 };

@@ -1,6 +1,6 @@
 //! What passes between the priorities, and the crossings that carry it.
 use crate::{cross::{Handover, HandoverReader, HandoverWriter, Newest, NewestReader, NewestWriter, Queue, QueueReader,
-    QueueWriter, Words, level::{Angle, Control, Edge}}, scheduler::{MAX_CYLINDERS, Plan}, turn::Turn};
+    QueueWriter, Words, level::{Angle, Control, Edge}}, log::{GaugesIn, InputsIn, Log, LogOut, TeethIn}, scheduler::{MAX_CYLINDERS, Plan}, status::{Counts, Sync}, turn::Turn};
 use lughesen_hal::{Slot, Ticks};
 
 /// Something Edge saw happen.
@@ -37,21 +37,21 @@ pub struct Position {
     /// Counts the injections given to each cylinder, wrapping. A count, so that none is missed or taken twice however
     /// often it is read.
     pub injections: [u8; MAX_CYLINDERS],
-    /// Crank edges keep coming, whether or not they tell the position yet.
-    pub turning: bool,
+    pub sync: Sync,
+    pub counts: Counts,
     pub turn: Turn,
 }
-const POSITION_WORDS: usize = 9;
+pub const POSITION_WORDS: usize = 9;
 
 impl Words<POSITION_WORDS> for Position {
     fn to_words(self) -> [u32; POSITION_WORDS] {
         let [a, b, c, d, e, f, g, h] = self.injections;
         let [t0, t1, t2, t3, t4] = self.turn.to_words();
-        [self.runs, u32::from_le_bytes([a, b, c, d]), u32::from_le_bytes([e, f, g, h]), self.turning as u32, t0, t1, t2, t3, t4]
+        [self.runs, u32::from_le_bytes([a, b, c, d]), u32::from_le_bytes([e, f, g, h]), self.sync as u32 | (self.counts.sync_losses as u32) << 8 | (self.counts.cam_misplaced as u32) << 24, t0, t1, t2, t3, t4]
     }
-    fn from_words([runs, low, high, turning, t0, t1, t2, t3, t4]: [u32; POSITION_WORDS]) -> Self {
+    fn from_words([runs, low, high, sync, t0, t1, t2, t3, t4]: [u32; POSITION_WORDS]) -> Self {
         let ([a, b, c, d], [e, f, g, h]) = (low.to_le_bytes(), high.to_le_bytes());
-        Position { runs, injections: [a, b, c, d, e, f, g, h], turning: turning != 0,
+        Position { runs, injections: [a, b, c, d, e, f, g, h], sync: Sync::from_place(sync as u8), counts: Counts { sync_losses: (sync >> 8) as u16, cam_misplaced: (sync >> 24) as u16 },
             turn: Turn::from_words([t0, t1, t2, t3, t4]) }
     }
 }
@@ -92,7 +92,7 @@ pub type PositionOut<'a> = NewestReader<'a, Position, Angle, Control, POSITION_W
 pub type PlanIn<'a> = HandoverWriter<'a, EnginePlan, Control, Angle, ENGINE_WORDS>;
 pub type PlanOut<'a> = HandoverReader<'a, EnginePlan, Control, Angle, ENGINE_WORDS>;
 
-/// Every crossing there is. The only memory two priorities share.
+/// Every crossing there is, but for the logs. The only memory two priorities share.
 pub struct Wires {
     events: Queue<Event, Edge, Angle, 2, EVENTS>,
     position: Newest<Position, Angle, Control, POSITION_WORDS>,
@@ -102,8 +102,9 @@ pub struct Wires {
 /// The ends each part holds.
 pub struct Ends<'a> {
     pub edge: EventsIn<'a>,
-    pub angle: (EventsOut<'a>, PositionIn<'a>, PlanOut<'a>),
-    pub control: (PositionOut<'a>, PlanIn<'a>),
+    pub angle: (EventsOut<'a>, PositionIn<'a>, PlanOut<'a>, TeethIn<'a>),
+    pub control: (PositionOut<'a>, PlanIn<'a>, (GaugesIn<'a>, InputsIn<'a>)),
+    pub service: LogOut<'a>,
 }
 
 impl Default for Wires {
@@ -113,9 +114,10 @@ impl Default for Wires {
 }
 
 impl Wires {
-    pub fn split(&mut self) -> Ends<'_> {
+    pub fn split<'a>(&'a mut self, log: &'a mut Log) -> Ends<'a> {
+        let log = log.split();
         let ((edge, events), (position_in, position), (plan, plan_out)) = (self.events.split(), self.position.split(), self.plan.split());
-        Ends { edge, angle: (events, position_in, plan_out), control: (position, plan) }
+        Ends { edge, angle: (events, position_in, plan_out, log.angle), control: (position, plan, log.control), service: log.service }
     }
 }
 

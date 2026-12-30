@@ -141,3 +141,17 @@ fn the_extra_for_a_start_goes_by_the_coolant() {
     // twice the torque, because the speed is far below the target
     assert_eq!((ask(-40.0), ask(90.0)), (60.0, 44.0));
 }
+
+/// Learning that has come to its end is a sign of an air leak or a wrong table, and nobody would see it in the speed.
+#[test]
+fn shows_when_it_may_learn_no_more() {
+    let shown = |i: &Idle| { let mut v = vec![]; i.show(&mut |x| v.push(x)); v };
+    let mut i = idle();
+    hold(&mut i, at(700.0), 1000);
+    assert_eq!((shown(&i)[0], shown(&i)[2]), (800.0, 0.0));
+    close(shown(&i)[1], 1.0);
+    for (rpm, trim) in [(700.0, 5.0), (900.0, -5.0)] {
+        hold(&mut i, at(rpm), 60_000);
+        assert_eq!(shown(&i), [800.0, trim, 1.0]);
+    }
+}

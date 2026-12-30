@@ -38,7 +38,7 @@ fn a_cable_throttle_gets_no_overrun_cut() {
         let mut wires = Wires::default();
         let mut tune = crate::tune::tests::tune();
         tune.features.overrun = lughesen_cal::Switch { on, with: overrun };
-        Pipeline::new(PipelineConfig { inputs: crate::sensors::tests::inputs(), tune, kept: None, kick_every: 5 }, wires.split().control).err().map(|p| p.to_string())
+        Pipeline::new(PipelineConfig { inputs: crate::sensors::tests::inputs(), tune, kept: None, kick_every: 5 }, wires.split(&mut crate::log::Log::new()).control).err().map(|p| p.to_string())
     };
     assert_eq!(build(false), None);
     assert_eq!(build(true).as_deref(), Some("overrun.on needs an electronic throttle and its pedal"));
@@ -50,8 +50,9 @@ fn keeps_what_it_was_given_until_the_engine_turns() {
     let kept = Some(AtShutOff { air_c: 25.0, sensor_c: 30.0, injector_c: 48.0, clock_s: None });
     let mut tune = crate::tune::tests::tune();
     tune.engine.heat = lughesen_cal::Switch::on(crate::heat::tests::cal());
+    let mut log = crate::log::Log::new();
     let mut wires = crate::wires::Wires::default();
     let p = Pipeline::new(PipelineConfig { inputs: crate::sensors::tests::inputs(), tune, kept, kick_every: 5 },
-        wires.split().control).unwrap();
+        wires.split(&mut log).control).unwrap();
     assert_eq!(p.at_shut_off(), kept);
 }

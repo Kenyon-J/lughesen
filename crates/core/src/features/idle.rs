@@ -2,7 +2,7 @@
 //! The throttle carries the steady part. The reserve lets the spark answer within a firing, before the air has moved.
 //! Design: docs/firmware/2026-12-29-idle-design.md.
 use super::Feature;
-use crate::{facts::{EngineState, Facts}, request::{Decision, Request}, table::Curve};
+use crate::{log::{Channel, YES_NO}, facts::{EngineState, Facts}, request::{Decision, Request}, table::Curve};
 use lughesen_cal::settings;
 
 settings! {
@@ -45,12 +45,22 @@ pub struct Idle {
     trim_pct: f32,
     /// For how long the least air has held the engine above its target.
     held_up_s: f32,
+    target_rpm: f32,
 }
 
 impl Feature for Idle {
     type Settings = Settings;
 
-    fn new(s: Settings) -> Self { Idle { s, trim_pct: 0.0, held_up_s: 0.0 } }
+    fn new(s: Settings) -> Self { Idle { s, trim_pct: 0.0, held_up_s: 0.0, target_rpm: 0.0 } }
+
+    const CHANNELS: &'static [Channel] = &[
+        Channel { name: "idle.aim_rpm", unit: "rpm", help: "Speed that idle control aims for", words: &[] },
+        Channel { name: "idle.trim_pct", unit: "%", help: "Torque that idle control has learned to add", words: &[] },
+        Channel { name: "idle.trim_at_limit", unit: "", help: "It would learn more, but may not (idle.most_trim_pct)", words: YES_NO },
+    ];
+    fn show(&self, put: &mut dyn FnMut(f32)) {
+        [self.target_rpm, self.trim_pct, (self.trim_pct.abs() >= self.s.most_trim_pct) as u8 as f32].into_iter().for_each(put);
+    }
 
     fn ask(&mut self, facts: &Facts, last: &Decision) -> Request {
         let clt = facts.readings.clt_c;
@@ -59,6 +69,7 @@ impl Feature for Idle {
         // the speed to expect by the time air let in now is in the cylinders
         let ahead = (rpm + facts.rpm_per_s * s.lead_s).max(0.0);
         let target = s.target_rpm.at(clt);
+        self.target_rpm = target;
         let starting = (1.0 - facts.running_s / s.start_s).max(0.0);
         // Idle's air by the second, not by the stroke, so that the throttle stays put while the speed wanders. The same
         // torque at any speed would open it as the engine speeds up, and close it as a load drags the engine down.

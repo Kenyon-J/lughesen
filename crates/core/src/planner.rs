@@ -1,5 +1,5 @@
 //! Angle priority: teeth become a position, the position and Control's plan become the next edges.
-use crate::{decoder::{self, Decoder, DecoderConfig}, scheduler::{Cylinder, MAX_CYLINDERS, Scheduler, SchedulerConfig}, turn::{Averager, TurnConfig},
+use crate::{decoder::{self, Decoder, DecoderConfig}, log::TeethIn, scheduler::{Cylinder, MAX_CYLINDERS, Scheduler, SchedulerConfig}, status::Counts, turn::{Averager, TurnConfig},
     wires::{Event, EventsOut, PlanOut, Position, PositionIn}};
 use lughesen_hal::{Adc, OutputScheduler, Telemetry, Timebase};
 
@@ -11,10 +11,10 @@ pub struct PlannerConfig {
 }
 
 pub struct Planner<'a> {
-    cfg: PlannerConfig,
     events: EventsOut<'a>,
     position: PositionIn<'a>,
     plan: PlanOut<'a>,
+    teeth: TeethIn<'a>,
     decoder: Decoder,
     scheduler: Scheduler,
     averager: Averager,
@@ -26,9 +26,9 @@ pub struct Planner<'a> {
 
 impl<'a> Planner<'a> {
     /// None for a wheel or a schedule that cannot be.
-    pub fn new(cfg: PlannerConfig, cylinders: &[Cylinder], (events, position, plan): (EventsOut<'a>, PositionIn<'a>, PlanOut<'a>)) -> Option<Self> {
-        Some(Planner { events, position, plan, decoder: Decoder::new(cfg.decoder).ok()?, scheduler: Scheduler::new(cfg.scheduler, cylinders)?,
-            averager: Averager::new(cfg.turn), cfg, lost: 0, runs: 0, injections: [0; MAX_CYLINDERS] })
+    pub fn new(cfg: PlannerConfig, cylinders: &[Cylinder], (events, position, plan, teeth): (EventsOut<'a>, PositionIn<'a>, PlanOut<'a>, TeethIn<'a>)) -> Option<Self> {
+        Some(Planner { events, position, plan, teeth, decoder: Decoder::new(cfg.decoder).ok()?, scheduler: Scheduler::new(cfg.scheduler, cylinders)?,
+            averager: Averager::new(cfg.turn), lost: 0, runs: 0, injections: [0; MAX_CYLINDERS] })
     }
 
     pub fn decoder(&self) -> &Decoder { &self.decoder }
@@ -41,6 +41,7 @@ impl<'a> Planner<'a> {
 
         if self.events.lost() != self.lost { self.start_again(hal); }
         while let Some(e) = self.events.pop() {
+            if !matches!(e, Event::Fired(_)) { self.teeth.push(e); }
             match e {
                 Event::Crank(at) => {
                     let found = self.decoder.on_crank_edge(at);
@@ -58,7 +59,13 @@ impl<'a> Planner<'a> {
         let given = self.scheduler.take_injected();
         for (i, n) in self.injections.iter_mut().enumerate() { *n = n.wrapping_add(given >> i & 1); }
         self.runs = self.runs.wrapping_add(1);
-        self.position.write(Position { runs: self.runs, injections: self.injections, turning: self.decoder.turning(), turn: self.averager.turn() });
+        self.position.write(Position { runs: self.runs, injections: self.injections, sync: self.decoder.sync(), counts: self.counts(), turn: self.averager.turn() });
+    }
+
+    fn counts(&self) -> Counts {
+        let c = self.decoder.counters();
+        // one byte crosses: it only has to differ from what it was
+        Counts { sync_losses: c.sync_losses, cam_misplaced: c.cam_misplaced.wrapping_add(c.cam_conflicts) & 0xff }
     }
 
     fn follow<H: Timebase + OutputScheduler>(&mut self, hal: &mut H, found: decoder::Event) {
@@ -75,7 +82,7 @@ impl<'a> Planner<'a> {
         self.scheduler.start_again(hal);
         self.averager.on_position_lost();
         while self.events.pop().is_some() {}
-        if let Ok(decoder) = Decoder::new(self.cfg.decoder) { self.decoder = decoder; }
+        self.decoder.start_again();
     }
 }
 

@@ -99,6 +99,11 @@ impl Film {
         need(&self.expected, 1.0).max(in_doubt).max(0.0)
     }
 
+    /// Whether the doubt about the wall, and not the wall as expected, sets what cylinder `i` gets.
+    pub fn in_doubt(&self, i: usize, want_mg: f32, cycle_s: f32, lead: f32) -> bool {
+        want_mg > 0.0 && self.compensate(i, want_mg, cycle_s, lead) != self.expected.need(i, want_mg, self.stick, cycle_s, lead)
+    }
+
     /// What the wall is expected to give the next charge of cylinder `i`.
     pub fn from_wall(&self, i: usize, cycle_s: f32, lead: f32) -> f32 { self.expected.give(i, cycle_s, lead) }
 

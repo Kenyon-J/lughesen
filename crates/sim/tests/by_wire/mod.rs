@@ -69,7 +69,45 @@ pub fn run(engine: &str, corner: &str, clt: f64, seconds: f64, then: &str) -> Ru
 
 /// The same with other parts on the engine: lines for the `[engine]` section.
 pub fn run_with(parts: &str, engine: &str, corner: &str, clt: f64, seconds: f64, then: &str) -> Run {
-    let text = format!(r#"seed = 1
+    let c = RunConfig::parse(&config(parts, engine, corner, clt, seconds, then), "idle test").unwrap();
+    let base = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let out = out_dir();
+    let target = Cell::new(0.0);
+    let order = RefCell::new(vec![]);
+    let s = run_one(&c, base, &out, &|b: &Board, p: &PlantInfo| {
+        let speeds: Curve<8> = p.tune.as_ref().unwrap().settings.features.idle.get().expect("idle control in the base tune").target_rpm;
+        order.replace(p.firing_order.clone());
+        target.set(speeds.at(clt as f32) as f64);
+        StubFirmware::new({ let mut sc = StubConfig::for_plant(p); c.stub.apply(&mut sc); sc }, b)
+    }).unwrap();
+    let csv = |file: &str, cols: &[&str]| -> Vec<Vec<String>> {
+        let text = std::fs::read_to_string(out.join(file)).unwrap();
+        let head: Vec<&str> = text.lines().next().unwrap().split(',').collect();
+        let at: Vec<usize> = cols.iter().map(|c| head.iter().position(|h| h == c).unwrap()).collect();
+        text.lines().skip(1).map(|l| { let f: Vec<&str> = l.split(',').collect(); at.iter().map(|&i| f[i].into()).collect() }).collect()
+    };
+    let trace = csv("engine.csv", &["time_s", "rpm", "throttle_deg", "torque_gas_nm"]).iter().map(|r| std::array::from_fn(|i| r[i].parse().unwrap())).collect();
+    let misfires = csv("combustion.csv", &["time_s", "misfire"]).iter().filter(|r| !matches!(r[1].as_str(), "" | "none" | "no_fuel")).map(|r| r[0].parse().unwrap()).collect();
+    let lambda = csv("combustion.csv", &["time_s", "lambda"]).iter().map(|r| [r[0].parse().unwrap(), r[1].parse().unwrap()]).filter(|r: &[f64; 2]| r[1].is_finite()).collect();
+    let injected = csv("cycles.csv", &["time_s", "kind", "output"]);
+    let injected = || injected.iter().filter(|r| r[1] == "injection").map(|r| (r[0].parse::<f64>().unwrap(), &r[2]));
+    let injections = injected().map(|(t, _)| t).collect();
+    // the board's injectors are wired in firing order
+    let order = order.into_inner();
+    let injections_of = (1..=order.len()).map(|k| { let net = format!("INJ{k}_CMD"); injected().filter(|(_, n)| **n == net).map(|(t, _)| t).collect() }).collect();
+    let charges = csv("combustion.csv", &["time_s", "cylinder", "lambda", "misfire"]).into_iter().map(|r| {
+        let cylinder: u32 = r[1].parse().unwrap();
+        Charge { t: r[0].parse().unwrap(), position: order.iter().position(|n| *n == cylinder).unwrap(), lambda: r[2].parse().unwrap(), misfire: r[3].clone() }
+    }).collect();
+    let _ = std::fs::remove_dir_all(&out);
+    Run { s, trace, misfires, lambda, injections, injections_of, charges, target: target.get() }
+}
+
+pub fn out_dir() -> std::path::PathBuf { std::env::temp_dir().join(format!("lughesen-idle-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst))) }
+
+/// The run file of `run_with`.
+pub fn config(parts: &str, engine: &str, corner: &str, clt: f64, seconds: f64, then: &str) -> String {
+    format!(r#"seed = 1
 duration = "{seconds}s"
 corner = "{corner}"
 board = "boards/generic.toml"
@@ -104,39 +142,7 @@ starter = true
 at = "3s"
 starter = false
 expect_running = true
-{then}"#, film_in_play(corner, clt), clt.min(25.0));
-    let c = RunConfig::parse(&text, "idle test").unwrap();
-    let base = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let out = std::env::temp_dir().join(format!("lughesen-idle-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
-    let target = Cell::new(0.0);
-    let order = RefCell::new(vec![]);
-    let s = run_one(&c, base, &out, &|b: &Board, p: &PlantInfo| {
-        let speeds: Curve<8> = p.tune.as_ref().unwrap().settings.features.idle.get().expect("idle control in the base tune").target_rpm;
-        order.replace(p.firing_order.clone());
-        target.set(speeds.at(clt as f32) as f64);
-        StubFirmware::new({ let mut sc = StubConfig::for_plant(p); c.stub.apply(&mut sc); sc }, b)
-    }).unwrap();
-    let csv = |file: &str, cols: &[&str]| -> Vec<Vec<String>> {
-        let text = std::fs::read_to_string(out.join(file)).unwrap();
-        let head: Vec<&str> = text.lines().next().unwrap().split(',').collect();
-        let at: Vec<usize> = cols.iter().map(|c| head.iter().position(|h| h == c).unwrap()).collect();
-        text.lines().skip(1).map(|l| { let f: Vec<&str> = l.split(',').collect(); at.iter().map(|&i| f[i].into()).collect() }).collect()
-    };
-    let trace = csv("engine.csv", &["time_s", "rpm", "throttle_deg", "torque_gas_nm"]).iter().map(|r| std::array::from_fn(|i| r[i].parse().unwrap())).collect();
-    let misfires = csv("combustion.csv", &["time_s", "misfire"]).iter().filter(|r| !matches!(r[1].as_str(), "" | "none" | "no_fuel")).map(|r| r[0].parse().unwrap()).collect();
-    let lambda = csv("combustion.csv", &["time_s", "lambda"]).iter().map(|r| [r[0].parse().unwrap(), r[1].parse().unwrap()]).filter(|r: &[f64; 2]| r[1].is_finite()).collect();
-    let injected = csv("cycles.csv", &["time_s", "kind", "output"]);
-    let injected = || injected.iter().filter(|r| r[1] == "injection").map(|r| (r[0].parse::<f64>().unwrap(), &r[2]));
-    let injections = injected().map(|(t, _)| t).collect();
-    // the board's injectors are wired in firing order
-    let order = order.into_inner();
-    let injections_of = (1..=order.len()).map(|k| { let net = format!("INJ{k}_CMD"); injected().filter(|(_, n)| **n == net).map(|(t, _)| t).collect() }).collect();
-    let charges = csv("combustion.csv", &["time_s", "cylinder", "lambda", "misfire"]).into_iter().map(|r| {
-        let cylinder: u32 = r[1].parse().unwrap();
-        Charge { t: r[0].parse().unwrap(), position: order.iter().position(|n| *n == cylinder).unwrap(), lambda: r[2].parse().unwrap(), misfire: r[3].clone() }
-    }).collect();
-    let _ = std::fs::remove_dir_all(&out);
-    Run { s, trace, misfires, lambda, injections, injections_of, charges, target: target.get() }
+{then}"#, film_in_play(corner, clt), clt.min(25.0))
 }
 
 /// Runs every case and lists the ones that went wrong.

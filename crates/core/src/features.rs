@@ -1,5 +1,5 @@
 //! The features in this firmware. Adding one is a file and a line in the list below; removing one is the reverse.
-use crate::{facts::Facts, request::{Decision, Id, Request}};
+use crate::{facts::Facts, log::Channel, request::{Decision, Id, Request}};
 use lughesen_cal::{Cells, Group, Meta, Problem, Switch, Switched};
 
 /// Facts in, request out. A feature may see the last decision, never another feature.
@@ -8,6 +8,10 @@ pub trait Feature: Sized {
     /// The settings have been checked.
     fn new(settings: Self::Settings) -> Self;
     fn ask(&mut self, facts: &Facts, last: &Decision) -> Request;
+
+    /// What it has to show, and its values in the same order.
+    const CHANNELS: &'static [Channel] = &[];
+    fn show(&self, _put: &mut dyn FnMut(f32)) {}
 }
 
 macro_rules! features {
@@ -32,6 +36,18 @@ macro_rules! features {
 
             pub fn new(settings: &Settings) -> Self {
                 Features { $($name: settings.$name.get().map(|s| $name::$feature::new(*s))),* }
+            }
+
+            pub const GAUGES: usize = 0 $(+ <$name::$feature as Feature>::CHANNELS.len())*;
+
+            pub fn channels() -> impl Iterator<Item = &'static Channel> { [$(<$name::$feature as Feature>::CHANNELS),*].into_iter().flatten() }
+
+            /// Not a number for a feature that is not in use.
+            pub fn show(&self, put: &mut dyn FnMut(f32)) {
+                $(match &self.$name {
+                    Some(f) => f.show(put),
+                    None => <$name::$feature as Feature>::CHANNELS.iter().for_each(|_| put(f32::NAN)),
+                })*
             }
 
             pub fn ask(&mut self, facts: &Facts, last: &Decision) -> [(Id, Request); Self::NAMES.len()] {

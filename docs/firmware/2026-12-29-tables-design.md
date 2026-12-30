@@ -33,7 +33,7 @@ Speed density: `air = VE(rpm, MAP) · MAP · V / (R · T)`, `fuel = air / (AFR �
 * Injection is timed by its **end**, 400° before compression TDC, onto the closed intake valve. Adaptronic gives about 380°
   or more for this, Haltech training 360–450°.
 * Cranking has its own enrichment by coolant temperature; running uses warm-up times a fading after-start addition.
-  Throttle over 90 % while cranking stops the fuel (flood clear, as MegaSquirt does).
+  Pedal, or a cable throttle, over 90 % while cranking stops the fuel ([flood clear](2026-12-30-status-and-logs-design.md#5-what-it-found)).
 
 **Looking ahead.** A cylinder's fuel is settled more than a revolution before its intake valve closes. When the throttle
 moves, the pressure measured now is the wrong one. A first-order filling model (manifold volume against the engine's draw)

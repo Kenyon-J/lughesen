@@ -13,7 +13,7 @@ fn everything_survives_the_crossing() {
     for e in [Event::Crank(Ticks(u32::MAX)), Event::Cam(Ticks(7)), Event::Fired(Slot(5))] {
         assert_eq!(Event::from_words(e.to_words()), e);
     }
-    let p = Position { runs: 9, injections: [1, 2, 3, 4, 5, 6, 7, 255], turning: true,
+    let p = Position { runs: 9, injections: [1, 2, 3, 4, 5, 6, 7, 255], sync: crate::status::Sync::Crank, counts: crate::status::Counts { sync_losses: 0xabcd, cam_misplaced: 0xef },
         turn: Turn { teeth: 3, rpm: 800.0, map: None } };
     assert_eq!(Position::from_words(p.to_words()), p);
     let e: EnginePlan = core::array::from_fn(|i| Plan { advance_deg: i as f32 - 3.25, dwell_ticks: 3000 + i as u32, inj_end_btdc_deg: 400.0,
@@ -31,13 +31,20 @@ struct Rig {
     /// Crank edges and cam edges so far.
     teeth: u32,
     cams: u32,
+    /// Without a signal it stays away, however the crank turns. Moved, it comes that many degrees late.
+    cam: Option<u32>,
+    log: crate::log::LogOut<'static>,
 }
 
 fn ign() -> OutputId { OutputId::find("IGN1_CMD").unwrap() }
 
 impl Rig {
-    fn new(rpm: f64) -> Rig {
-        let ends = Box::leak(Box::<Wires>::default()).split();
+    fn new(rpm: f64) -> Rig { Rig::with(rpm, |_| {}) }
+
+    fn with(rpm: f64, change: impl Fn(&mut crate::tune::Tune)) -> Rig {
+        let mut tune = crate::tune::Tune { features: features(), ..crate::tune::tests::tune() };
+        change(&mut tune);
+        let ends = Box::leak(Box::<Wires>::default()).split(Box::leak(Box::new(crate::log::Log::new())));
         let decoder = DecoderConfig { teeth: 36, missing: 1, first_tooth_deg: 0.0, cam: Some(CamConfig { angle_deg: 200.0, tol_deg: 30.0 }),
             gaps_to_sync: 2, sensor_delay_ticks: 0, stall_ticks: 100_000 };
         let scheduler = SchedulerConfig { slots: 6, ign_delay_ticks: 0, min_dwell_ticks: 500, max_dwell_ticks: 8000, max_duty: 0.85 };
@@ -45,12 +52,12 @@ impl Rig {
         Rig { hal: Hal::default(), capture: Capture::new(ends.edge),
             planner: Planner::new(PlannerConfig { decoder, scheduler, turn: crate::turn::TurnConfig { window_deg: 120.0, map: None, sensor_supply: lughesen_hal::AnalogId(0) } }, &[cylinder], ends.angle).unwrap(),
             pipeline: Pipeline::new(PipelineConfig { inputs: crate::sensors::tests::inputs(),
-                tune: crate::tune::Tune { features: features(), ..crate::tune::tests::tune() }, kept: None, kick_every: 5 }, ends.control).unwrap(),
-            us_per_deg: 1e6 / (6.0 * rpm), teeth: 0, cams: 0 }
+                tune, kept: None, kick_every: 5 }, ends.control).unwrap(),
+            us_per_deg: 1e6 / (6.0 * rpm), teeth: 0, cams: 0, cam: Some(0), log: ends.service }
     }
 
     fn next_tooth(&self) -> u32 { ((self.teeth / 35 * 360 + self.teeth % 35 * 10) as f64 * self.us_per_deg) as u32 }
-    fn next_cam(&self) -> u32 { ((self.cams * 720 + 205) as f64 * self.us_per_deg) as u32 }
+    fn next_cam(&self) -> u32 { self.cam.map_or(u32::MAX, |late| ((self.cams * 720 + 205 + late) as f64 * self.us_per_deg) as u32) }
 
     /// Everything due, in order, for `ms`. With the engine stopped no teeth come.
     fn run(&mut self, ms: u32, turning: bool) {
@@ -178,3 +185,133 @@ fn control_decides_the_same_wherever_a_tooth_cuts_in() {
 }
 
 fn features() -> crate::features::Settings { crate::features::Settings { cranking_spark: lughesen_cal::Switch::on(crate::features::cranking_spark::Settings { latest_btdc: 8.0 }), ..Default::default() } }
+
+use crate::{log::channels, status::{Status, Sync, Why}};
+
+#[test]
+fn it_says_why_there_is_no_spark_until_there_is() {
+    let mut r = Rig::new(200.0);
+    let mut seen = vec![];
+    for _ in 0..3000 {
+        r.run(1, true);
+        let s = r.pipeline.status();
+        if seen.last() != Some(&s) { seen.push(s); }
+        let any = |f: fn(&Plan) -> u32| r.pipeline.plan()[..4].iter().any(|p| f(p) > 0);
+        assert!(s.no_spark.is_some() || any(|p| p.dwell_ticks), "{s:?}");
+        assert!(s.no_fuel.is_some() || any(|p| p.inj_ticks), "{s:?}");
+        if s.no_spark.is_some() { assert_eq!(r.sparks().len(), 0, "{s:?}"); }
+    }
+    let both = |sync, why| Status { sync, no_spark: why, no_fuel: why };
+    assert_eq!(seen.first(), Some(&both(Sync::Teeth, Some(Why::NoGap))));
+    assert_eq!(seen.last(), Some(&both(Sync::Cycle, None)), "{seen:?}");
+    assert_eq!(r.pipeline.failed_start(), None);
+}
+
+#[test]
+fn a_start_without_a_cam_signal_is_remembered() {
+    for (cam, why) in [(None, Why::NoCam), (Some(90), Why::CamMisplaced)] {
+        let mut r = Rig::new(200.0);
+        r.cam = cam;
+        r.run(2000, true);
+        assert_eq!((r.pipeline.status().no_spark, r.pipeline.failed_start()), (Some(why), None), "still cranking");
+        r.run(500, false);
+        assert_eq!(r.pipeline.status().no_spark, Some(Why::NotTurning));
+        let a = r.pipeline.failed_start().unwrap();
+        assert_eq!((a.closest.sync, a.closest.no_spark, a.closest.no_fuel, a.injections, a.ran), (Sync::Crank, Some(why), Some(why), 0, false));
+        assert!((2000..2200).contains(&a.ms), "{a:?}");
+    }
+}
+
+/// Run again from its log it decides the same, to the last bit: through a start, running, lost edges, a stop and another start.
+#[test]
+fn a_log_runs_again_exactly() {
+    let mut r = Rig::new(3000.0);
+    let (mut inputs, mut gauges, mut teeth) = (vec![], vec![], 0);
+    let drain = |r: &mut Rig, inputs: &mut Vec<_>, gauges: &mut Vec<_>, teeth: &mut u32| {
+        while let Some(i) = r.log.inputs.pop() { inputs.push(i); }
+        while r.log.teeth.pop().is_some() { *teeth += 1; }
+        gauges.push(r.log.gauges.read().map(f32::to_bits));
+    };
+    for ms in 0..2000 {
+        if ms == 700 { for _ in 0..EVENTS + 1 { r.capture.crank(Ticks(r.hal.now)); } }
+        r.run(1, !(1000..1500).contains(&ms) && ms < 1900);
+        drain(&mut r, &mut inputs, &mut gauges, &mut teeth);
+    }
+    assert_eq!((inputs.len(), r.log.inputs.lost(), r.log.teeth.lost()), (2000, 0, 0));
+    assert!(inputs.windows(2).all(|w| w[1].step == w[0].step + 1));
+    // the flood of edges was thrown away before it was looked at, and the first real tooth behind it, for which there was no room
+    assert_eq!(teeth, r.teeth + r.cams - 1);
+
+    let mut again = Rig::new(3000.0);
+    let mut hal = Hal::default();
+    for (i, (inputs, then)) in inputs.iter().zip(&gauges).enumerate() {
+        again.pipeline.run(inputs, &mut hal);
+        assert_eq!(&again.pipeline.gauges().map(f32::to_bits), then, "step {i}");
+    }
+    assert_eq!((again.pipeline.plan(), hal.kicks), (r.pipeline.plan(), r.hal.kicks));
+}
+
+#[test]
+fn nobody_need_read_the_logs() {
+    let mut r = Rig::new(3000.0);
+    r.run(crate::log::INPUTS as u32 + 100, true);
+    assert_eq!(r.log.inputs.lost(), 100);
+    assert_eq!(r.log.inputs.pop().unwrap().step, 1, "the oldest are kept: a start can be run again, a middle cannot");
+    assert_eq!(r.pipeline.facts().state, EngineState::Running);
+    let rpm = r.log.gauges.read()[channels().position(|c| c.name == "rpm").unwrap()];
+    assert!((rpm - 3000.0).abs() < 10.0);
+}
+
+fn gauge(r: &mut Rig, name: &str) -> f32 { r.log.gauges.read()[channels().position(|c| c.name == name).unwrap()] }
+
+#[test]
+fn what_the_outside_says_reaches_the_facts_and_the_gauges() {
+    let mut r = Rig::new(3000.0);
+    r.hal.baro_kpa = Some(84.0);
+    r.run(1500, true);
+    let seen = r.pipeline.facts().readings;
+    assert_eq!((seen.clock_s, seen.baro_kpa), (Some(1), Some(84.0)));
+    assert!(gauge(&mut r, "running_s") > 1.0);
+}
+
+#[test]
+fn a_cam_sensor_switched_off_is_named() {
+    let mut r = Rig::with(200.0, |t| t.trigger.cam.on = false);
+    r.cam = None;
+    r.run(1500, true);
+    assert_eq!(r.pipeline.status().no_spark, Some(Why::CamOff));
+}
+
+/// Counters that went back to zero here would come out as 65535.
+#[test]
+fn a_flood_of_edges_is_a_loss_and_makes_no_other() {
+    let mut r = Rig::new(200.0);
+    r.cam = Some(90);
+    let flood = |r: &mut Rig| for _ in 0..EVENTS + 1 { r.capture.crank(Ticks(r.hal.now)); };
+    r.run(1500, true);
+    flood(&mut r);
+    r.run(1500, true);
+    r.run(500, false);
+    // the next start goes on from there
+    assert_eq!(r.pipeline.failed_start().unwrap().sync_losses, 1);
+    r.run(600, true);
+    flood(&mut r);
+    r.run(1500, true);
+    r.run(500, false);
+    assert_eq!(r.pipeline.failed_start().unwrap().sync_losses, 1);
+}
+
+/// It had all it needs, and lost its place once.
+#[test]
+fn a_start_given_up_tells_what_the_engine_got() {
+    let mut r = Rig::new(200.0);
+    r.run(1500, true);
+    for _ in 0..EVENTS + 1 { r.capture.crank(Ticks(r.hal.now)); }
+    r.run(1500, true);
+    let given = r.hal.log.iter().filter(|(_, o, on)| Some(*o) == OutputId::find("INJ1_CMD") && *on).count();
+    r.run(500, false);
+    let a = r.pipeline.failed_start().unwrap();
+    println!("{a:?}, {given} given");
+    assert_eq!((a.closest, a.sync_losses), (Status { sync: Sync::Cycle, no_spark: None, no_fuel: None }, 1));
+    assert!(given > 1 && a.injections as usize == given, "{a:?}, {given} given");
+}
