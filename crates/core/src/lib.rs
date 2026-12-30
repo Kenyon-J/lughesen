@@ -9,6 +9,7 @@ pub mod decoder;
 pub mod facts;
 pub mod features;
 pub mod film;
+pub mod injector;
 pub mod pipeline;
 pub mod planner;
 pub mod request;

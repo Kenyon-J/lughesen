@@ -12,7 +12,8 @@ use anyhow::{bail, Context};
 use lughesen_core::{
     features::{Settings, driver, idle, overrun}, throttle::ThrottleCal,
     film::FilmCal,
-    control::{Calibration, FuelPressure, Injector as InjectorCal, LoadSource},
+    control::{Calibration, LoadSource},
+    injector::{FuelPressure, Injector as InjectorCal},
     sensors::{FrontEnd, SensorConfig, SensorsConfig, SupplyConfig, Transfer, NTC_POINTS},
     table::{Curve, Table},
 };
@@ -141,11 +142,11 @@ fn calibration(d: &EngineData, inj: &InjectorSpec, coil: &CoilSpec, fuel: FuelSy
             ref_bar: inj.ref_bar as f32,
             rail_bar: rail_bar as f32,
             pressure: match fuel { FuelSystem::Return => FuelPressure::ManifoldReferenced, FuelSystem::Returnless => FuelPressure::Fixed },
-            dead_ms: curve(VOLTS, VOLTS.map(|v| typ_inj.dead_s(v as f64, inj.ref_bar) * 1e3)),
-            dead_ms_per_bar: inj.dead_ms_per_bar as f32,
-            // Shorter than the injector's linear range: a few percent of scatter there is better than the surplus fuel of a
-            // longer pulse.
-            min_ms: (inj.linear_min_ms * 0.5) as f32,
+            // what a data sheet gives: slope and corner of the short pulses, dead time by voltage and pressure
+            open_ms: { let ms = [0.0, 0.5, 0.75, 1.0, 2.0, 4.0].map(|k| k * inj.short_until_ms);
+                Curve { x: ms.map(|t| (typ_inj.open_kg(t * 1e-3, inj.ref_bar) * 1e6) as f32), y: ms.map(|t| t as f32) } },
+            dead_ms: grid(VOLTS, [2.0, 3.0, 4.0, 5.0], |v, bar| typ_inj.dead_s(v, bar) * 1e3),
+            shortest_ms: 0.4,
             max_duty: 0.75,
         },
         inj_end_btdc_deg: 400.0,

@@ -137,7 +137,7 @@ mod files {
                 let p = e.unwrap().path();
                 let t = std::fs::read_to_string(&p).unwrap();
                 let good = match sub {
-                    "injectors" => { let s: InjectorSpec = toml::from_str(&t).unwrap(); [s.flow_ccmin, s.dead_scale, s.r_ohm, s.l_mh].iter().all(ok) }
+                    "injectors" => { let s: InjectorSpec = toml::from_str(&t).unwrap(); [s.flow_ccmin, s.short_flow, s.dead_scale, s.r_ohm, s.l_mh].iter().all(ok) }
                     "coils" => { let s: CoilSpec = toml::from_str(&t).unwrap(); [s.l_mh, s.r_total_ohm, s.i_limit_a].iter().all(ok) }
                     _ => { let s: SupplySpec = toml::from_str(&t).unwrap(); [s.emf_v, s.r_int_mohm, s.alternator_v, s.alternator_a, s.starter_stall_a, s.base_load_a].iter().all(ok) }
                 };
@@ -145,6 +145,6 @@ mod files {
                 n += 1;
             }
         }
-        assert_eq!(n, 10);
+        assert_eq!(n, 12);
     }
 }

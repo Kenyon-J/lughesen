@@ -1,4 +1,5 @@
 use super::*;
+use crate::injector::FuelPressure;
 
 fn curve(x: [f32; 8], y: [f32; 8]) -> Curve<8> { Curve { x, y } }
 
@@ -20,7 +21,9 @@ pub fn cal() -> Calibration {
         late_spark: Curve { x: [0.0, 6.0, 12.0, 18.0, 24.0, 30.0], y: [1.0, 0.99, 0.95, 0.9, 0.8, 0.7] },
         coolant_share: Curve { x: [0.0, 5.0, 10.0, 20.0, 50.0, 100.0], y: [0.25; 6] }, manifold_l: 2.0, ivc_btdc_deg: 120.0,
         injector: Injector { flow_mg_ms: 4.0, ref_bar: 3.0, rail_bar: 3.0, pressure: FuelPressure::ManifoldReferenced,
-            dead_ms: curve(VOLTS, [3.2, 2.0, 1.25, 0.85, 0.7, 0.55, 0.47, 0.4]), dead_ms_per_bar: 0.03, min_ms: 0.4, max_duty: 0.75 },
+            open_ms: Curve { x: core::array::from_fn(|i| 4.0 * i as f32), y: core::array::from_fn(|i| i as f32) },
+            dead_ms: Table { x: VOLTS, y: [1.0, 3.0, 3.5, 4.0], z: [-0.06, 0.0, 0.015, 0.03].map(|more| [3.2, 2.0, 1.25, 0.85, 0.7, 0.55, 0.47, 0.4].map(|v| v + more)) },
+            shortest_ms: 0.4, max_duty: 0.75 },
         inj_end_btdc_deg: 400.0,
         film: FilmCal { stick: curve(CLT, [0.0; 8]), dry_s: curve(CLT, [1.0; 8]), may_dry_faster: curve(CLT, [3.0; 8]), leanest: 1.05, richest: 0.7, rise_c: 0.0, rise_s: 1.0 }, dwell_ms: curve(VOLTS, [6.0, 3.8, 2.8, 2.2, 2.0, 1.8, 1.65, 1.5]),
         crank: curve(CLT, [4.0, 3.0, 2.0, 1.5, 1.3, 1.15, 1.1, 1.05]), after_start: curve(CLT, [0.5, 0.4, 0.3, 0.2, 0.1, 0.05, 0.05, 0.05]),
@@ -198,8 +201,8 @@ fn the_injector_gets_time_to_close_and_tiny_pulses_are_left_out() {
     close(d.inj_ms, 12.0);
     close(d.fuel_mg, (12.0 - 0.55) * 4.0);
     c.now.fuel_mg = 0.79;
-    assert_eq!(c.pulse(0.79), (0.0, 0.0));
-    close(c.pulse(0.81).1, 1.6);
+    assert_eq!(c.pulse(0.79), Pulse::default());
+    close(c.pulse(0.81).fuel_mg, 1.6);
 }
 
 /// After a closing throttle the walls go on feeding the cylinders for the load that was.

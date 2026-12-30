@@ -1,0 +1,13 @@
+name = "Ford Performance M-9593-M39 (39 lb/h)"
+flow_ccmin = { min = 401.3, typ = 409.4, max = 417.6 }
+ref_bar = 2.699
+dead_ms = [[6.0, 4.413], [8.0, 2.303], [10.0, 1.579], [11.0, 1.351], [12.0, 1.177], [13.0, 1.037], [14.0, 0.904], [15.0, 0.821]]
+dead_scale = { min = 0.9, typ = 1.0, max = 1.1 }
+dead_ms_per_bar = 0.095
+short_flow = { min = 1.2169, typ = 1.2169, max = 1.2169 }
+short_until_ms = 1.126
+repeatable_ms = 0.696
+scatter = 0.05
+r_ohm = { min = 11.4, typ = 12.0, max = 12.6 }
+l_mh = { min = 6.0, typ = 8.0, max = 10.0 }
+source = "Ford Performance calibration summary M-9593-M39: slopes, the fuel mass where they meet, offsets, minimum pulse (read as time beyond the offset: the 39 lb/h part's is shorter than its offset at 14 V). Dead time per bar: its offset multiplier at 60 psi, at 14 V. Flow in cc at 740 kg/m3. Coil, spreads and scatter: estimates."
