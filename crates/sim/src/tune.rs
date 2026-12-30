@@ -91,7 +91,7 @@ impl Tune {
         let start = crate::engine::profile::Profile::new(&cfg.profile)?.at(0.0);
         let kept = e.soak.filter(|s| s.remembered).map(|_| {
             let (clt, air) = (start.clt_c, start.iat_c.unwrap_or(crate::engine::air::T_AMB - 273.15));
-            AtShutOff { air_c: air as f32, sensor_c: air as f32, injector_c: (air + soak::COOLANT_SHARE * (clt - air)) as f32 }
+            AtShutOff { air_c: air as f32, sensor_c: air as f32, injector_c: (air + soak::COOLANT_SHARE * (clt - air)) as f32, clock_s: Some(0) }
         });
         let mut features = Settings { cranking_spark: Some(Default::default()), ..Settings::default() };
         if plate.is_some() {
@@ -110,7 +110,8 @@ fn heat(typ: &soak::SoakParams, fuel: FuelSystem, rail_bar: f64) -> HeatCal {
     const IDLE_KPA: f64 = 40.0;
     let across_bar = match fuel { FuelSystem::Return => rail_bar, FuelSystem::Returnless => rail_bar + (P_ATM / 1e3 - IDLE_KPA) / 100.0 };
     let at = [20.0, 50.0, 65.0, 80.0, 95.0, 110.0];
-    HeatCal { hot_from_c: 60.0, coolant_share: soak::COOLANT_SHARE as f32, injector_pace: typ.injector_pace() as f32, sensor_air_g: soak::SENSOR_AIR_G as f32,
+    HeatCal { hot_from_c: 60.0, coolant_share: soak::COOLANT_SHARE as f32, injector_stand_s: typ.injector_stand_s() as f32, injector_pace: typ.injector_pace() as f32,
+        return_s: (fuel == FuelSystem::Return).then_some(typ.return_s as f32), sensor_air_g: soak::SENSOR_AIR_G as f32,
         injector_fuel_g: typ.injector_fuel_g() as f32, flow: Curve { x: at.map(|t| t as f32), y: at.map(|t| typ.passes(t, across_bar, IDLE_KPA * 1e3) as f32) } }
 }
 

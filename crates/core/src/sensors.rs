@@ -192,6 +192,8 @@ pub struct Readings {
     pub battery_v: f32,
     /// Mean over the same rotation as the manifold pressure. 0: not turning, or not known yet.
     pub rpm: f32,
+    /// Seconds on the clock that runs with the key off, when it can be relied on.
+    pub clock_s: Option<u32>,
 }
 
 pub struct Sensors {
@@ -294,6 +296,7 @@ impl Sensors {
             iat_c: good(&self.iat).unwrap_or(self.cfg.fallback_iat_c),
             battery_v: self.battery.filter(|_| self.battery_bad < FAULT_MS).unwrap_or(self.cfg.fallback_v),
             rpm: self.rpm,
+            clock_s: None,
         }
     }
 }

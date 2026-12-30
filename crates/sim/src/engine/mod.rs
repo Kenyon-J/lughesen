@@ -302,7 +302,7 @@ impl Engine {
             _ => thr,
         };
         let start = prof.at(0.0);
-        let soak = o.soak.map(|(stood, p)| soak::Soak::after(p, stood, start.clt_c, start.iat_c.unwrap_or(T_AMB - 273.15)));
+        let soak = o.soak.map(|(stood, p)| soak::Soak::after(p, stood, start.clt_c, start.iat_c.unwrap_or(T_AMB - 273.15), o.fuel == FuelSystem::Return));
         let omega = match prof.at(0.0).load { LoadSpec::SpeedHold { rpm } => rpm * 6.0, _ => 0.0 };
         let sig = |bus: &mut Bus, pre: &str, k: usize| bus.signal(&format!("drv.{pre}{}_CMD", k + 1));
         let ign: Vec<SignalId> = (0..n).map(|k| sig(bus, "IGN", k)).collect();

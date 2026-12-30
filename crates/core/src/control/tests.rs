@@ -274,7 +274,7 @@ fn without_fuel_the_sparks_go_on() {
 #[test]
 fn a_hot_restart_believes_neither_the_sensor_nor_the_injectors() {
     let hot = Calibration { heat: Some(crate::heat::tests::cal()), ..cal() };
-    let kept = AtShutOff { air_c: 25.0, sensor_c: 25.0, injector_c: 48.4 };
+    let kept = AtShutOff { air_c: 25.0, sensor_c: 25.0, injector_c: 48.4, clock_s: None };
     let first = |cal, kept, iat_c| { let mut c = Controller::new(cal, kept).unwrap(); let d = hold(&mut c, Readings { clt_c: 90.0, iat_c, ..warm() }, 1); (d, c.at_shut_off()) };
     let (cool, _) = first(hot, Some(kept), 25.0);
     let (soaked, held) = first(hot, Some(kept), 70.0);
@@ -305,7 +305,7 @@ fn an_engine_that_stops_is_remembered() {
 /// The heat goes with the air and the fuel that pass, so an engine that works sheds it sooner.
 #[test]
 fn the_heat_of_a_stand_leaves_as_the_engine_runs() {
-    let kept = AtShutOff { air_c: 25.0, sensor_c: 25.0, injector_c: 48.4 };
+    let kept = AtShutOff { air_c: 25.0, sensor_c: 25.0, injector_c: 48.4, clock_s: None };
     let mut c = Controller::new(Calibration { heat: Some(crate::heat::tests::cal()), ..cal() }, Some(kept)).unwrap();
     let r = Readings { iat_c: 70.0, ..warm() };
     let (first, later) = (hold(&mut c, r, 1), hold(&mut c, r, 10_000));
@@ -314,4 +314,25 @@ fn the_heat_of_a_stand_leaves_as_the_engine_runs() {
     let before = ms(&c);
     for i in 0..4000 { c.injected(i % 4); }
     assert!(ms(&c) < before);
+}
+
+/// The clock is read at both ends of the stand, and the pump runs while the engine turns.
+#[test]
+fn a_stand_is_timed_and_a_return_line_cools() {
+    let with = |return_s| Calibration { heat: Some(HeatCal { return_s, ..crate::heat::tests::cal() }), ..cal() };
+    let at = |s, rpm| Readings { clock_s: Some(s), rpm, clt_c: 90.0, ..warm() };
+    let ms = |c: &Controller| c.pulse(10.0).ms;
+    let mut c = Controller::new(with(None), None).unwrap();
+    hold(&mut c, at(100, 2000.0), 10);
+    let usual = ms(&c);
+    hold(&mut c, at(100, 0.0), 1);
+    assert_eq!(c.at_shut_off().unwrap().clock_s, Some(100));
+    hold(&mut c, at(1900, 0.0), 10);
+    let mut cooled = Controller::new(with(Some(5.0)), c.at_shut_off()).unwrap();
+    for c in [&mut c, &mut cooled] { hold(c, at(1900, 2000.0), 1); }
+    let hot = ms(&c);
+    // the air sensor has not moved at all, and still half an hour is half an hour
+    assert!(hot > 1.05 * usual, "{hot} {usual}");
+    for c in [&mut c, &mut cooled] { hold(c, at(1920, 2000.0), 20_000); }
+    assert!(ms(&c) > 1.05 * usual && ms(&cooled) < 1.01 * usual, "{} {} {usual}", ms(&c), ms(&cooled));
 }

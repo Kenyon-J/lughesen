@@ -169,8 +169,8 @@ rate at which the speed falls, in idle's look ahead and in the fuel's return.
 
 ## 5. Hot restarts
 
-*Built: [bench](../bench/2026-12-30-heat-soak-design.md), [firmware](2026-12-30-hot-restart-design.md). One change to the plan below: the air sensor serves as the clock, so the firmware has GM's injector temperature without a clock, and
-corrects the pulse for it. There is no extra to add twice.*
+*Built: [bench](../bench/2026-12-30-heat-soak-design.md), [firmware](2026-12-30-hot-restart-design.md). One change to the plan below: the stand is timed by a clock, as GM does it, with the air sensor for lack of one; and the
+pulse is corrected for the injectors' temperature. There is no extra to add twice.*
 
 **Is the raw air sensor the cause?** Partly. A soaked sensor reads hot, so the ECU believes in thinner air and fuels lean. But 70 °C read for a true 45 °C is only 7 %. **Vapour in the rail and injectors is worse:** Bosch
 reports λ up to 1.5, for about a minute [14, part].
@@ -207,7 +207,7 @@ New ones:
 | **done:** `least_air.most_pct` | curve by coolant | % torque |
 | **done:** `overrun.coasting_s`, `overrun.pressed_s` | scalars | s for all cylinders; start at 0.1 and 0.03 each [8] |
 | **done:** `overrun.within_rpm` | scalar | rpm |
-| **done:** `heat.hot_from_c`, `.coolant_share`, `.injector_pace` | scalars | °C, share, ratio |
+| **done:** `heat.hot_from_c`, `.coolant_share`, `.injector_stand_s`, `.injector_pace`, `.return_s` | scalars | °C, share, s, ratio, s |
 | **done:** `heat.sensor_air_g`, `.injector_fuel_g` | scalars | g |
 | **done:** `heat.flow` | curve by injector °C | share of cold flow |
 | `trim.delay_s`, `trim.lag_s` | tables, rpm × kPa | s |

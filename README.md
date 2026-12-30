@@ -66,7 +66,7 @@ All on the virtual bench, with a Ford 2.9 V6, a GM LS1 V8 and a Mazda BP-4W four
 | Idle speed, −20 to 90 °C, every part at the edge of its tolerance | within 5 rpm of the target on average, 45 cases ([cold ones without the fuel film](docs/firmware/2026-12-29-idle-design.md#6-limits)) |
 | A 10 Nm load it was not told about | dips to no less than 75 % of idle speed, and recovers |
 | Mixture at warm idle, target λ 1 | 1.000–1.004; 0.946–1.055 with every part at the edge of its tolerance |
-| Restarting hot after 3 to 60 minutes, every part at the edge of its tolerance | all run; λ 0.92–1.08 from the fifth second, no lean misfires. A fuel vapour estimate, not yet a measurement |
+| Restarting hot after 3 to 60 minutes, every part at the edge of its tolerance | all run; λ 0.92–1.10 from the fifth second, no lean misfires. A fuel vapour estimate, not yet a measurement |
 | Starting from −20 to 100 °C, typical parts | all run; no misfires at 50 °C and above, at most 12 at −20 °C |
 
 **Working:** crank and cam decoding, spark and injection timing, sensors with fallbacks when one fails, fuel, spark and dwell

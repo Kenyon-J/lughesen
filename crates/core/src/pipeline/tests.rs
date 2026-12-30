@@ -46,7 +46,7 @@ fn a_cable_throttle_gets_no_overrun_cut() {
 /// Key on, key off, and never a start: what was known of the engine is not lost.
 #[test]
 fn keeps_what_it_was_given_until_the_engine_turns() {
-    let kept = Some(AtShutOff { air_c: 25.0, sensor_c: 30.0, injector_c: 48.0 });
+    let kept = Some(AtShutOff { air_c: 25.0, sensor_c: 30.0, injector_c: 48.0, clock_s: None });
     let calibration = Calibration { heat: Some(crate::heat::tests::cal()), ..crate::control::tests::cal() };
     let mut wires = crate::wires::Wires::default();
     let p = Pipeline::new(PipelineConfig { sensors: crate::sensors::tests::cfg(), calibration, features: features::Settings::default(), throttle: None, kept, kick_every: 5 },

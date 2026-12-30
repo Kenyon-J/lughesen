@@ -30,6 +30,10 @@ computed, not simulated. It works in three stages.
 | `injector_j_k` (heat an injector holds) | 200/300/400 |
 | `rvp_kpa` (Reid vapour pressure, summer to winter petrol) | 45/60/90 |
 | `boils` | 0.3/0.5/0.8 |
+| `sensor_share` (the sensor's surroundings, from the air's temperature to the coolant's) | 0.5/1/1 |
+| `return_s` (with `fuel_system = "return"`: the pump's flow cools the injectors, s) | 15/30/60 |
+
+`soak = { minutes = 30.0, remembered = false }` is a firmware that has forgotten the shut-off; `clock = false` one whose clock has stopped.
 
 ## Is it plausible?
 
@@ -39,7 +43,7 @@ computed, not simulated. It works in three stages.
 
 ## What is a guess
 
-Everything about *how much* boils in an injector: no measurement turned up. So are the heat an injector and a manifold hold, and the sensor's lag. The two ends that are
+Everything about *how much* boils in an injector: no measurement turned up. So are the cooling by a return line, the heat an injector and a manifold hold, and the sensor's lag. The two ends that are
 published, the temperatures and the λ, are met; what lies between is drawn by hand. **Not modelled:** vapour in the rail that must be compressed before the pressure builds, a
 fuel pump that cavitates, port films that dry during the stand (they start empty), and fuel leaking from the injectors.
 

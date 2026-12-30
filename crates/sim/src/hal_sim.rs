@@ -25,6 +25,8 @@ pub struct SimHal {
     pub(crate) readback_req: bool,
     pub(crate) notes: Vec<(Time, Note)>,
     pub(crate) errors: Vec<(Time, ScheduleError, OutputId)>,
+    /// What the clock that runs with the key off shows as the run begins.
+    pub clock_from_s: Option<u32>,
     pub analog: crate::analog::AnalogBank,
     pub knock: crate::knock::KnockBank,
     pub wb: crate::wideband::WidebandBank,
@@ -45,6 +47,7 @@ impl SimHal {
             readback_req: false,
             notes: Vec::new(),
             errors: Vec::new(),
+            clock_from_s: Some(0),
             analog: crate::analog::AnalogBank::default(),
             knock: crate::knock::KnockBank::default(),
             wb: crate::wideband::WidebandBank::default(),
@@ -70,6 +73,10 @@ impl SimHal {
 impl Timebase for SimHal {
     fn now(&self) -> Ticks { self.ticks_at(self.now) }
     fn tick_hz(&self) -> u32 { self.tick_hz }
+}
+
+impl WallClock for SimHal {
+    fn clock_s(&self) -> Option<u32> { self.clock_from_s.map(|s| s + self.now.as_secs_f64() as u32) }
 }
 
 impl OutputScheduler for SimHal {

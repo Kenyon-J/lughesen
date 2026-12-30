@@ -10,6 +10,8 @@ pub struct AtShutOff {
     /// What the air sensor read. After a hot restart that is more than the air's temperature, for a while.
     pub sensor_c: f32,
     pub injector_c: f32,
+    /// When: seconds on the clock that runs with the key off.
+    pub clock_s: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -18,11 +20,16 @@ pub struct HeatCal {
     pub hot_from_c: f32,
     /// Injectors of a running engine are this far from the air's temperature towards the coolant's.
     pub coolant_share: f32,
-    /// How fast the injectors take on heat as the engine stands, against the air sensor.
+    /// Standing, the injectors come all but a third of the way to the coolant's temperature in this time.
+    pub injector_stand_s: f32,
+    /// For when no clock can tell how long that was: how fast they do so against the air sensor.
     pub injector_pace: f32,
     /// Air that must pass to take away all but a third of the sensor's extra heat, and fuel for the injectors', g.
     pub sensor_air_g: f32,
     pub injector_fuel_g: f32,
+    /// With a return line the pump sends far more past the injectors than they inject: the seconds in which that does it. None: no
+    /// return line.
+    pub return_s: Option<f32>,
     /// Fuel through an injector by its temperature, against cold.
     pub flow: Curve<6>,
 }
@@ -30,7 +37,7 @@ pub struct HeatCal {
 impl HeatCal {
     pub fn usable(&self) -> bool {
         (0.0..=1.0).contains(&self.coolant_share) && self.hot_from_c.is_finite() && self.flow.valid(0.2, 1.2)
-            && [self.injector_pace, self.sensor_air_g, self.injector_fuel_g].iter().all(|v| v.is_finite() && *v > 0.0)
+            && [self.injector_stand_s, self.injector_pace, self.return_s.unwrap_or(1.0), self.sensor_air_g, self.injector_fuel_g].iter().all(|v| v.is_finite() && *v > 0.0)
     }
 }
 
@@ -48,32 +55,41 @@ impl Heat {
     pub fn new(cal: HeatCal, kept: Option<AtShutOff>) -> Self { Heat { cal, kept, sensor_k: 0.0, was_c: 0.0, injector_c: None } }
 
     /// The engine has stopped. What is known of it now, to be kept.
-    pub fn on_stop(&mut self, sensor_c: f32, clt_c: f32) {
+    pub fn on_stop(&mut self, sensor_c: f32, clt_c: f32, clock_s: Option<u32>) {
         let air_c = self.air_c(sensor_c);
-        self.kept = Some(AtShutOff { air_c, sensor_c, injector_c: self.injector_c(air_c, clt_c) });
+        self.kept = Some(AtShutOff { air_c, sensor_c, injector_c: self.injector_c(air_c, clt_c), clock_s });
     }
 
     /// None while the engine turns.
     pub fn kept(&self) -> Option<AtShutOff> { self.kept }
 
-    /// The engine begins to turn. The sensor has gone some of the way to the coolant's temperature; the injectors have gone
-    /// less of theirs in the same time, whatever time that was.
-    pub fn on_start(&mut self, sensor_c: f32, clt_c: f32) {
+    /// The engine begins to turn. The clock says for how long the injectors have been on their way to the coolant's temperature.
+    /// Without it, the sensor's own way there does: they have gone less of theirs in the same time, whatever time that was.
+    pub fn on_start(&mut self, sensor_c: f32, clt_c: f32, clock_s: Option<u32>) {
         let kept = self.kept.take().filter(|_| clt_c > self.cal.hot_from_c);
         (self.sensor_k, self.injector_c) = (0.0, None);
         let Some(kept) = kept else { return };
+        let stood_s = clock_s.zip(kept.clock_s).and_then(|(now, then)| now.checked_sub(then));
         let way = ((sensor_c - kept.sensor_c) / (clt_c - kept.sensor_c).max(1.0)).clamp(0.0, 1.0);
         (self.sensor_k, self.was_c) = ((sensor_c - kept.air_c).max(0.0), kept.air_c);
-        self.injector_c = Some(clt_c - (clt_c - kept.injector_c) * libm::powf(1.0 - way, self.cal.injector_pace));
+        let left = stood_s.map_or_else(|| libm::powf(1.0 - way, self.cal.injector_pace), |s| libm::expf(-(s as f32) / self.cal.injector_stand_s));
+        self.injector_c = Some(clt_c - (clt_c - kept.injector_c) * left);
     }
 
     /// So much air has passed the sensor, g.
     pub fn on_air(&mut self, g: f32) { self.sensor_k *= (1.0 - g / self.cal.sensor_air_g).max(0.0); }
 
     /// So much fuel has passed the injectors, g, all of them together.
-    pub fn on_fuel(&mut self, g: f32, air_c: f32, clt_c: f32) {
-        let (usual, share) = (self.usual_c(air_c, clt_c), (g / self.cal.injector_fuel_g).min(1.0));
-        if let Some(t) = &mut self.injector_c { *t += (usual - *t) * share; }
+    pub fn on_fuel(&mut self, g: f32, air_c: f32, clt_c: f32) { self.cool(g / self.cal.injector_fuel_g, air_c, clt_c); }
+
+    /// The fuel pump has run this much longer.
+    pub fn on_pump(&mut self, s: f32, air_c: f32, clt_c: f32) {
+        if let Some(return_s) = self.cal.return_s { self.cool(s / return_s, air_c, clt_c); }
+    }
+
+    fn cool(&mut self, share: f32, air_c: f32, clt_c: f32) {
+        let usual = self.usual_c(air_c, clt_c);
+        if let Some(t) = &mut self.injector_c { *t += (usual - *t) * share.min(1.0); }
     }
 
     fn usual_c(&self, air_c: f32, clt_c: f32) -> f32 { air_c + self.cal.coolant_share * (clt_c - air_c) }
@@ -94,11 +110,13 @@ pub(crate) mod tests {
     use super::*;
 
     pub fn cal() -> HeatCal {
-        HeatCal { hot_from_c: 60.0, coolant_share: 0.36, injector_pace: 0.45, sensor_air_g: 300.0, injector_fuel_g: 90.0,
+        HeatCal { hot_from_c: 60.0, coolant_share: 0.36, injector_stand_s: 1200.0, return_s: None, injector_pace: 0.45, sensor_air_g: 300.0, injector_fuel_g: 90.0,
             flow: Curve { x: [20.0, 50.0, 65.0, 80.0, 95.0, 110.0], y: [1.0, 0.95, 0.9, 0.85, 0.75, 0.6] } }
     }
-    const KEPT: AtShutOff = AtShutOff { air_c: 25.0, sensor_c: 25.0, injector_c: 48.4 };
-    fn started(sensor_c: f32, clt_c: f32) -> Heat { let mut h = Heat::new(cal(), Some(KEPT)); h.on_start(sensor_c, clt_c); h }
+    const KEPT: AtShutOff = AtShutOff { air_c: 25.0, sensor_c: 25.0, injector_c: 48.4, clock_s: Some(1000) };
+    /// The clock has failed.
+    fn started(sensor_c: f32, clt_c: f32) -> Heat { started_at(sensor_c, clt_c, None) }
+    fn started_at(sensor_c: f32, clt_c: f32, clock_s: Option<u32>) -> Heat { let mut h = Heat::new(cal(), Some(KEPT)); h.on_start(sensor_c, clt_c, clock_s); h }
     fn near(a: f32, b: f32) -> bool { (a - b).abs() < 0.1 }
 
     /// The stand itself, as physics has it: both go towards the coolant, the sensor in 9 minutes and the injectors in 20.
@@ -110,6 +128,36 @@ pub(crate) mod tests {
             assert!(near(h.injector_c(25.0, 90.0), after(48.4, 20.0)), "{minutes} min: {}", h.injector_c(25.0, 90.0));
             assert!(near(h.air_c(after(25.0, 9.0)), 25.0));
         }
+    }
+
+    /// Wherever the air sensor sits, and even if it has failed and 25 degC stands in for it.
+    #[test]
+    fn a_clock_tells_it_whatever_the_sensor_says() {
+        for (minutes, sensor_c) in [(0, 25.0), (10, 45.0), (30, 60.0), (30, 25.0), (60, 90.0)] {
+            let h = started_at(sensor_c, 90.0, Some(1000 + minutes * 60));
+            let want = 90.0 - (90.0 - 48.4) * libm::expf(-(minutes as f32) / 20.0);
+            assert!(near(h.injector_c(25.0, 90.0), want), "{minutes} min, {sensor_c}: {}", h.injector_c(25.0, 90.0));
+        }
+        // a clock that has begun again, or that was not running then, tells nothing
+        let by_sensor = started(70.0, 90.0).injector_c;
+        assert_eq!(started_at(70.0, 90.0, Some(999)).injector_c, by_sensor);
+        let mut h = Heat::new(cal(), Some(AtShutOff { clock_s: None, ..KEPT }));
+        h.on_start(70.0, 90.0, Some(2800));
+        assert_eq!(h.injector_c, by_sensor);
+    }
+
+    /// With a return line the injectors cool whether much is injected or little; without one the pump changes nothing.
+    #[test]
+    fn a_return_line_cools_the_injectors_by_the_clock() {
+        let extra = |h: &Heat| h.injector_c(25.0, 90.0) - 48.4;
+        let after_30_s = |return_s| {
+            let mut h = started(70.0, 90.0);
+            h.cal.return_s = return_s;
+            let before = extra(&h);
+            for _ in 0..30_000 { h.on_pump(1e-3, 25.0, 90.0); }
+            extra(&h) / before
+        };
+        assert!((after_30_s(Some(30.0)) - 0.368).abs() < 0.01 && after_30_s(None) == 1.0);
     }
 
     #[test]
@@ -152,13 +200,13 @@ pub(crate) mod tests {
         let mut h = started(70.0, 90.0);
         let before = (h.air_c(70.0), h.injector_c(25.0, 90.0));
         assert_eq!(h.kept(), None);
-        h.on_stop(70.0, 90.0);
+        h.on_stop(70.0, 90.0, Some(2000));
         assert!(h.kept().is_some());
-        h.on_start(70.0, 90.0);
+        h.on_start(70.0, 90.0, Some(2000));
         assert!(near(h.air_c(70.0), before.0) && near(h.injector_c(25.0, 90.0), before.1));
         // and after a night, nothing is left of it
-        h.on_stop(70.0, 90.0);
-        h.on_start(20.0, 20.0);
+        h.on_stop(70.0, 90.0, Some(2000));
+        h.on_start(20.0, 20.0, Some(40_000));
         assert_eq!((h.air_c(20.0), h.flow(20.0, 20.0)), (20.0, 1.0));
     }
 
@@ -166,7 +214,7 @@ pub(crate) mod tests {
     #[test]
     fn corrects_nothing_without_a_reason() {
         let mut new = Heat::new(cal(), None);
-        new.on_start(70.0, 90.0);
+        new.on_start(70.0, 90.0, Some(5000));
         for h in [new, started(35.0, 35.0)] { assert_eq!((h.air_c(40.0), h.flow(40.0, 90.0)), (40.0, 1.0)); }
         let colder = started(5.0, 90.0);
         assert_eq!(colder.air_c(5.0), 5.0);
@@ -175,7 +223,7 @@ pub(crate) mod tests {
     #[test]
     fn refuses_settings_that_make_no_sense() {
         assert!(cal().usable());
-        for c in [HeatCal { coolant_share: 1.2, ..cal() }, HeatCal { injector_pace: 0.0, ..cal() }, HeatCal { sensor_air_g: f32::NAN, ..cal() },
+        for c in [HeatCal { coolant_share: 1.2, ..cal() }, HeatCal { injector_pace: 0.0, ..cal() }, HeatCal { injector_stand_s: 0.0, ..cal() }, HeatCal { return_s: Some(0.0), ..cal() }, HeatCal { sensor_air_g: f32::NAN, ..cal() },
             HeatCal { injector_fuel_g: 0.0, ..cal() }, HeatCal { flow: Curve { y: [0.0; 6], ..cal().flow }, ..cal() }] { assert!(!c.usable(), "{c:?}"); }
     }
 }

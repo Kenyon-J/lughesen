@@ -12,6 +12,9 @@ pub struct Stood {
     /// The firmware still knows how things were when the engine was shut off.
     #[serde(default = "yes")]
     pub remembered: bool,
+    /// And its clock ran on.
+    #[serde(default = "yes")]
+    pub clock: bool,
 }
 
 fn yes() -> bool { true }
@@ -30,6 +33,10 @@ pub struct SoakSpec {
     pub rvp_kpa: Range,
     /// How much of the loss by boiling, as it would be with time to reach equilibrium, comes about in an injector.
     pub boils: Range,
+    /// The air sensor's surroundings, from the air's temperature (0) to the coolant's (1): the manifold, or a pipe under the bonnet.
+    pub sensor_share: Range,
+    /// With a return line the pump's flow cools the injectors, all but a third of the way in this time, s.
+    pub return_s: Range,
 }
 
 impl Default for SoakSpec {
@@ -41,24 +48,27 @@ impl Default for SoakSpec {
             injector_j_k: Range { min: 200.0, typ: 300.0, max: 400.0 },
             rvp_kpa: Range { min: 45.0, typ: 60.0, max: 90.0 },
             boils: Range { min: 0.3, typ: 0.5, max: 0.8 },
+            sensor_share: Range { min: 0.5, typ: 1.0, max: 1.0 },
+            return_s: Range { min: 15.0, typ: 30.0, max: 60.0 },
         }
     }
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct SoakParams { injector_min: f64, sensor_min: f64, coolant_min: f64, injector_j_k: f64, rvp_kpa: f64, boils: f64 }
+pub struct SoakParams { injector_min: f64, sensor_min: f64, coolant_min: f64, injector_j_k: f64, rvp_kpa: f64, boils: f64, sensor_share: f64, pub return_s: f64 }
 
 impl SoakSpec {
     /// What a tuner would find with typical parts and petrol.
     pub fn typical(&self) -> SoakParams {
         SoakParams { injector_min: self.injector_min.typ, sensor_min: self.sensor_min.typ, coolant_min: self.coolant_min.typ,
-            injector_j_k: self.injector_j_k.typ, rvp_kpa: self.rvp_kpa.typ, boils: self.boils.typ }
+            injector_j_k: self.injector_j_k.typ, rvp_kpa: self.rvp_kpa.typ, boils: self.boils.typ, sensor_share: self.sensor_share.typ, return_s: self.return_s.typ }
     }
 
     pub fn resolve(&self, p: &mut Picker) -> SoakParams {
         SoakParams { injector_min: p.pick_pos("engine.soak.injector_min", &self.injector_min), sensor_min: p.pick_pos("engine.soak.sensor_min", &self.sensor_min),
             coolant_min: p.pick_pos("engine.soak.coolant_min", &self.coolant_min), injector_j_k: p.pick_pos("engine.soak.injector_j_k", &self.injector_j_k),
-            rvp_kpa: p.pick_pos("engine.soak.rvp_kpa", &self.rvp_kpa), boils: p.pick("engine.soak.boils", &self.boils).max(0.0) }
+            rvp_kpa: p.pick_pos("engine.soak.rvp_kpa", &self.rvp_kpa), boils: p.pick("engine.soak.boils", &self.boils).max(0.0),
+            sensor_share: p.pick("engine.soak.sensor_share", &self.sensor_share), return_s: p.pick_pos("engine.soak.return_s", &self.return_s) }
     }
 }
 
@@ -87,6 +97,9 @@ impl SoakParams {
     /// Injectors warm this many times as fast as the air sensor while the engine stands.
     pub fn injector_pace(&self) -> f64 { self.sensor_min / self.injector_min }
 
+    /// Standing, the injectors come all but a third of the way to the coolant's temperature in this time.
+    pub fn injector_stand_s(&self) -> f64 { self.injector_min * 60.0 }
+
     /// Fuel, g, in which the injectors of an idling engine lose all but a third of their extra heat.
     pub fn injector_fuel_g(&self) -> f64 { self.injector_j_k * (1.0 - COOLANT_SHARE) / FUEL_J_G_K }
 
@@ -114,16 +127,19 @@ pub struct Soak {
     pub manifold_k: f64,
     /// Injectors of the same engine that has not stood.
     usual_c: f64,
+    returns: bool,
 }
 
 impl Soak {
-    pub fn after(p: SoakParams, stood: Stood, coolant_c: f64, air_c: f64) -> Soak {
+    /// `returns`: the fuel system has a return line.
+    pub fn after(p: SoakParams, stood: Stood, coolant_c: f64, air_c: f64, returns: bool) -> Soak {
         let left = |tau: f64| (-stood.minutes / tau).exp();
         let usual_c = air_c + COOLANT_SHARE * (coolant_c - air_c);
         let now = air_c + (coolant_c - air_c) * left(p.coolant_min);
         let follow = |from: f64, tau: f64| now - (now - from) * left(tau);
-        let sensor_c = follow(air_c, p.sensor_min);
-        Soak { coolant_c: now, injector_c: follow(usual_c, p.injector_min), sensor_c, manifold_k: sensor_c - air_c, usual_c, p }
+        let manifold_k = follow(air_c, p.sensor_min) - air_c;
+        let sensor_c = air_c + p.sensor_share * manifold_k;
+        Soak { coolant_c: now, injector_c: follow(usual_c, p.injector_min), sensor_c, manifold_k, usual_c, returns, p }
     }
 
     /// The engine turns, and draws this much air. Coolant and air as the profile has them.
@@ -132,6 +148,7 @@ impl Soak {
         let by_fuel = air_g_s / 14.7 * FUEL_J_G_K;
         let by_engine = IDLE_FUEL_G_S * FUEL_J_G_K * COOLANT_SHARE / (1.0 - COOLANT_SHARE);
         self.injector_c += (by_engine * (self.coolant_c - self.injector_c) + by_fuel * (air_c - self.injector_c)) * dt / self.p.injector_j_k;
+        if self.returns { self.injector_c += (self.usual_c - self.injector_c) * (dt / self.p.return_s).min(1.0); }
         self.sensor_c += (air_c - self.sensor_c) * (dt / SENSOR_S * air_g_s / 5.0).min(1.0);
         self.manifold_k -= self.warms_air(air_g_s) * air_g_s * dt / MANIFOLD_J_K;
     }
@@ -150,7 +167,7 @@ mod tests {
     use super::*;
 
     fn typ() -> SoakParams { SoakSpec::default().typical() }
-    fn stood(minutes: f64) -> Soak { Soak::after(typ(), Stood { minutes, remembered: true }, 90.0, 25.0) }
+    fn stood(minutes: f64) -> Soak { Soak::after(typ(), Stood { minutes, remembered: true, clock: true }, 90.0, 25.0, false) }
 
     /// The Reid test is at 37.8 degC; petrol at 4 bar absolute boils a little above 100.
     #[test]
@@ -174,7 +191,7 @@ mod tests {
         assert!((0.75..0.95).contains(&flow(30.0)), "{}", flow(30.0));
         // winter petrol on a hot day; published: lambda beyond 1.5
         let p = SoakParams { injector_min: 12.0, coolant_min: 180.0, rvp_kpa: 90.0, boils: 0.8, ..typ() };
-        let lean = 1.0 / Soak::after(p, Stood { minutes: 30.0, remembered: true }, 95.0, 40.0).flow(3.6, 40e3);
+        let lean = 1.0 / Soak::after(p, Stood { minutes: 30.0, remembered: true, clock: true }, 95.0, 40.0, false).flow(3.6, 40e3);
         assert!((1.4..1.9).contains(&lean), "{lean}");
     }
 

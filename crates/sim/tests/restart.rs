@@ -10,6 +10,40 @@ fn restart(e: &str, c: &str, minutes: f64, remembered: bool, seconds: f64, then:
 
 fn cases(minutes: &[f64]) -> Vec<(&'static str, &'static str, f64)> { everywhere(minutes) }
 
+/// The injectors are timed by a clock. Without it the air sensor must do, and does if it sits on the hot engine; if it sits in a pipe
+/// that only gets half as warm, much of the correction is lost.
+#[test]
+fn the_stand_is_timed_by_the_clock_or_else_by_the_air_sensor() {
+    all(ENGINES.to_vec(), |&e| {
+        let run = |clock: bool, sensor: f64| {
+            let r = run_with(&format!("soak = {{ minutes = 30.0, clock = {clock} }}"), e, "typ", 90.0, 10.0, &format!("[[margin]]\nparam = \"engine.soak.sensor_share\"\nk = {sensor:.1}\n"));
+            r.sound().map(|_| lambda(&r, 5.0, 10.0).0)
+        };
+        let [near, far, no_clock, neither] = [run(true, 0.0)?, run(true, -1.0)?, run(false, 0.0)?, run(false, -1.0)?];
+        println!("{e}: with the clock {near:.2}, sensor far off {far:.2}; without {no_clock:.2}, sensor far off {neither:.2}");
+        if (near - far).abs() > 0.02 || (near - no_clock).abs() > 0.02 || neither < far + 0.04 { return Err(format!("{near:.2} {far:.2} {no_clock:.2} {neither:.2}")); }
+        Ok(())
+    });
+}
+
+/// The pump's whole flow passes the injectors on its way back to the tank, and they are cool again much sooner.
+#[test]
+fn restarts_with_a_return_line() {
+    all(cases(&[30.0]), |&(e, c, minutes)| {
+        let r = run_with(&format!("fuel_system = \"return\"\nsoak = {{ minutes = {minutes:.1} }}"), e, c, 90.0, 60.0, "");
+        let (first, later) = (lambda(&r, 5.0, 10.0).0, lambda(&r, 50.0, 60.0).0);
+        println!("{e} {c}: lambda {first:.2}, then {later:.2}");
+        r.sound()?;
+        // a firmware that knew nothing of the return line would still be correcting for hot injectors
+        if c == "typ" && later < 0.96 { return Err(format!("still at lambda {later:.2} after a minute")); }
+        // the injectors of the last corner cool half as fast as the tune believes
+        let most = if c == "max" { 1.2 } else { 1.0 };
+        // one: among the first charges of the worst LS1
+        if missed(&r, "lean") > 1 || !(0.85..most).contains(&first) || !(0.9..1.06).contains(&later) { return Err(format!("lambda {first:.2}, then {later:.2}")); }
+        Ok(())
+    });
+}
+
 /// Mean lambda, and the leanest single charge.
 fn lambda(r: &Run, t0: f64, t1: f64) -> (f64, f64) {
     let v: Vec<f64> = r.charges.iter().filter(|c| c.t >= t0 && c.t < t1).map(|c| c.lambda.min(3.0)).collect();

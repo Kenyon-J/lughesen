@@ -153,8 +153,8 @@ impl Controller {
         let turned = self.facts.state != EngineState::Stopped;
         if let Some(h) = &mut self.heat {
             match (turned, r.rpm > 0.0) {
-                (true, false) => h.on_stop(r.iat_c, r.clt_c),
-                (false, true) => h.on_start(r.iat_c, r.clt_c),
+                (true, false) => h.on_stop(r.iat_c, r.clt_c, r.clock_s),
+                (false, true) => h.on_start(r.iat_c, r.clt_c, r.clock_s),
                 _ => {}
             }
         }
@@ -183,7 +183,10 @@ impl Controller {
         let map = (map + self.map_ahead(estimate, r, map)).clamp(5.0, map.max(self.baro_kpa));
         let c = &self.cal;
         let flow_g_s = self.facts.air_mg * 1e-3 * c.cylinders as f32 * r.rpm / 120.0;
-        if let Some(h) = &mut self.heat { h.on_air(flow_g_s * 1e-3); }
+        if let Some(h) = &mut self.heat {
+            h.on_air(flow_g_s * 1e-3);
+            h.on_pump(1e-3, h.air_c(r.iat_c), r.clt_c);
+        }
         let air_c = self.air_c(r);
         let charge_c = air_c + c.coolant_share.at(flow_g_s) * (r.clt_c - air_c);
         let air_mg = c.ve.at(r.rpm, map) * map * c.displacement_cc / (R_AIR * (charge_c + 273.15)) * 1e3;
