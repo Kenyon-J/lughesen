@@ -66,15 +66,15 @@ All on the virtual bench, with a Ford 2.9 V6, a GM LS1 V8 and a Mazda BP-4W four
 | Idle speed, −20 to 90 °C, every part at the edge of its tolerance | within 5 rpm of the target on average, 45 cases ([cold ones without the fuel film](docs/firmware/2026-12-29-idle-design.md#6-limits)) |
 | A 10 Nm load it was not told about | dips to no less than 75 % of idle speed, and recovers |
 | Mixture at warm idle, target λ 1 | 1.000–1.004; 0.946–1.055 with every part at the edge of its tolerance |
+| Restarting hot after 3 to 60 minutes, every part at the edge of its tolerance | all run; λ 0.92–1.08 from the fifth second, no lean misfires. A fuel vapour estimate, not yet a measurement |
 | Starting from −20 to 100 °C, typical parts | all run; no misfires at 50 °C and above, at most 12 at −20 °C |
 
 **Working:** crank and cam decoding, spark and injection timing, sensors with fallbacks when one fails, fuel, spark and dwell
 tables, compensation for fuel that sticks to the port walls, [idle control](docs/firmware/2026-12-29-idle-design.md),
-[fuel shut off when coasting](docs/firmware/2026-12-29-overrun-design.md) and brought back a cylinder at a time, injectors whose short pulses flow more than their share, [enough air to burn what comes off wet walls](docs/firmware/2026-12-30-injector-design.md),
+[fuel shut off when coasting](docs/firmware/2026-12-29-overrun-design.md) and brought back a cylinder at a time, injectors whose short pulses flow more than their share, [enough air to burn what comes off wet walls](docs/firmware/2026-12-30-injector-design.md), [restarts of a heat-soaked engine](docs/firmware/2026-12-30-hot-restart-design.md),
 and an electronic throttle.
 
-**Next:** hot restarts, saved settings and a
-tuning link, the electronic throttle's safety monitor, and running on the microcontroller itself.
+**Next:** saved settings and a tuning link, the electronic throttle's safety monitor, and running on the microcontroller itself.
 
 **Later:** closed-loop fuel control, knock response, launch and traction control, and more. The [roadmap](ROADMAP.md) has the
 full list and what each item depends on.

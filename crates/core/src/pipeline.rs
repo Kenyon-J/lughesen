@@ -1,5 +1,5 @@
 //! Control priority: sense, judge, ask, decide, limit, act; then earn the watchdog. Design section 5.
-use crate::{control::{Calibration, Controller}, facts::{EngineState, Facts}, features::{self, Features}, request::{Decision, decide},
+use crate::{control::{Calibration, Controller}, facts::{EngineState, Facts}, heat::AtShutOff, features::{self, Features}, request::{Decision, decide},
     scheduler::MAX_CYLINDERS, sensors::{Readings, Sensors, SensorsConfig}, throttle::{Bridge, Throttle, ThrottleCal}, wires::{PlanIn, PositionOut}};
 use lughesen_hal::{Adc, Note, OutputScheduler, Pwm, Telemetry, Timebase, Watchdog};
 
@@ -10,6 +10,8 @@ pub struct PipelineConfig {
     pub features: features::Settings,
     /// None: a throttle on a cable, which the firmware only watches.
     pub throttle: Option<ThrottleCal>,
+    /// What `Pipeline::at_shut_off` gave when the engine last stopped, if the power has gone since.
+    pub kept: Option<AtShutOff>,
     /// Good milliseconds in a row that earn one kick.
     pub kick_every: u8,
 }
@@ -43,13 +45,15 @@ impl<'a> Pipeline<'a> {
         // a throttle on a cable has no pedal sensor, so the foot would always seem to be off
         if cfg.throttle.is_none() && cfg.features.overrun.is_some() { return Err("overrun fuel cut without a pedal"); }
         let throttle = cfg.throttle.map(|cal| Ok::<_, &'static str>((Throttle::new(cal)?, Bridge::find().ok_or("a board without a throttle motor")?))).transpose()?;
-        Ok(Pipeline { position, plan, sensors: Sensors::new(cfg.sensors), engine: Controller::new(cfg.calibration)?, features: Features::new(&cfg.features)?,
+        Ok(Pipeline { position, plan, sensors: Sensors::new(cfg.sensors), engine: Controller::new(cfg.calibration, cfg.kept)?, features: Features::new(&cfg.features)?,
             throttle, facts: Facts::default(), decision: Decision::default(), spark_btdc: 0.0, injections: [0; MAX_CYLINDERS], angle_runs: 0,
             kick_every: cfg.kick_every, good_ms: 0 })
     }
 
     pub fn facts(&self) -> &Facts { &self.facts }
     pub fn decision(&self) -> Decision { self.decision }
+    /// To be stored before the power goes, for the next start. None while the engine turns.
+    pub fn at_shut_off(&self) -> Option<AtShutOff> { self.engine.at_shut_off() }
 
     /// One millisecond. Whoever calls this then wakes Angle.
     pub fn step<H: Adc + OutputScheduler + Pwm + Telemetry + Timebase + Watchdog>(&mut self, hal: &mut H) {

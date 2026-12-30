@@ -169,6 +169,9 @@ rate at which the speed falls, in idle's look ahead and in the fuel's return.
 
 ## 5. Hot restarts
 
+*Built: [bench](../bench/2026-12-30-heat-soak-design.md), [firmware](2026-12-30-hot-restart-design.md). One change to the plan below: the air sensor serves as the clock, so the firmware has GM's injector temperature without a clock, and
+corrects the pulse for it. There is no extra to add twice.*
+
 **Is the raw air sensor the cause?** Partly. A soaked sensor reads hot, so the ECU believes in thinner air and fuels lean. But 70 °C read for a true 45 °C is only 7 %. **Vapour in the rail and injectors is worse:** Bosch
 reports λ up to 1.5, for about a minute [14, part].
 
@@ -204,9 +207,9 @@ New ones:
 | **done:** `least_air.most_pct` | curve by coolant | % torque |
 | **done:** `overrun.coasting_s`, `overrun.pressed_s` | scalars | s for all cylinders; start at 0.1 and 0.03 each [8] |
 | **done:** `overrun.within_rpm` | scalar | rpm |
-| `charge.sensor_lag_s` | curve by air flow | s |
-| `hot_restart.air_rise_c`, `.coolant_min_c` | scalars | °C; start at 12 [14] and 75 [17] |
-| `hot_restart.extra`, `.fade_s` | curve by injector °C, scalar | multiplier, s |
+| **done:** `heat.hot_from_c`, `.coolant_share`, `.injector_pace` | scalars | °C, share, ratio |
+| **done:** `heat.sensor_air_g`, `.injector_fuel_g` | scalars | g |
+| **done:** `heat.flow` | curve by injector °C | share of cold flow |
 | `trim.delay_s`, `trim.lag_s` | tables, rpm × kPa | s |
 | `trim.gain`, `trim.most`, `trim.learn_rate` | scalars | 1/s, %, 1/s |
 | `trim.from_coolant_c`, `trim.settled_s` | scalars | °C, s |
@@ -219,10 +222,11 @@ Unchanged: `ve`, `lambda`, `coolant_share`, `crank`, `after_start`, `warm_up`, `
 1. **The wall rule**, then the full suite, sabotage and margins. *Built.* Then `overrun-cut` can merge.
 2. **Injector:** bench slope, then the curve, dead-time table and checks; `burnable_pct`. *Built.*
 3. **Return in steps:** `cut` in place of `no_fuel`, decided by the arbiter like any other request. *Built.*
-4. **Heat soak:** bench, then charge temperature and hot restart.
+4. **Heat soak:** bench, then charge temperature and hot restart. *Built.*
 5. **`cal`: settings, storage, tuning link.** All shapes are now settled.
 6. **Closed loop:** fast trim, learned trim, then the learned wall.
-7. **Throttle monitor.** Still before any electronic throttle runs a real engine.
+7. **Throttle monitor.** Still before any electronic throttle runs a real engine. It must also bound the throttle of an engine that is starting or standing: where the air pressure is low, or measured too low, idle's wish for a start
+   cannot be met and the throttle goes fully open (70 kPa: from 70 % torque).
 8. **Microcontroller and board.**
 
 `cal` comes before closed loop because learned values need its storage. Closed loop only *adds* settings.

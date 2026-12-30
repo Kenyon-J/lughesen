@@ -172,6 +172,8 @@ pub struct EngineData {
     #[serde(default)]
     pub film: super::film::FilmSpec,
     #[serde(default)]
+    pub soak: super::soak::SoakSpec,
+    #[serde(default)]
     pub sources: BTreeMap<String, String>,
 }
 

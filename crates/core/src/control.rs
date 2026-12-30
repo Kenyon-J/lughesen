@@ -1,7 +1,7 @@
 //! The engine by its tables: what the readings mean (`judge`), what the tables want (`propose`), and the pulses that give
 //! it (`plan`). The pipeline calls them in that order.
 //! Design: docs/firmware/2026-12-29-tables-design.md.
-use crate::{facts::{EngineState, Facts}, film::{Film, FilmCal}, injector::{Injector, Pulse}, request::Offer, scheduler::Plan, sensors::Readings, table::{Curve, Table, solve}};
+use crate::{facts::{EngineState, Facts}, film::{Film, FilmCal}, heat::{AtShutOff, Heat, HeatCal}, injector::{Injector, Pulse}, request::Offer, scheduler::Plan, sensors::Readings, table::{Curve, Table, solve}};
 
 /// Gas constant of air, J/(kg K).
 const R_AIR: f32 = 287.05;
@@ -52,6 +52,8 @@ pub struct Calibration {
     pub richest: f32,
     pub inj_end_btdc_deg: f32,
     pub film: FilmCal,
+    /// None: a hot restart gets no correction.
+    pub heat: Option<HeatCal>,
     /// By battery voltage.
     pub dwell_ms: Curve<8>,
     /// Fuel multipliers by coolant temperature. `crank` stands alone and is referred to lambda 1; `after_start` (an addition) fades to nothing over
@@ -84,6 +86,7 @@ impl Calibration {
             (self.manifold_l > 0.0, "manifold volume"),
             (self.ivc_btdc_deg.is_finite() && self.inj_end_btdc_deg >= self.ivc_btdc_deg && self.inj_end_btdc_deg < 720.0, "end of injection"),
             (self.film.usable(), "fuel film"),
+            (self.heat.is_none_or(|h| h.usable()), "heat after a stand"),
             (self.dwell_ms.valid(0.0, 20.0), "dwell"),
             (self.crank.valid(0.0, 10.0) && self.warm_up.valid(0.0, 5.0) && self.after_start.valid(0.0, 5.0), "enrichment"),
             (self.after_start_s > 0.0, "after-start time"),
@@ -118,6 +121,7 @@ pub struct Controller {
     /// Manifold pressure by the filling model alone: follows the estimate with the manifold's lag.
     model_kpa: Option<f32>,
     film: Film,
+    heat: Option<Heat>,
     /// The speed a while ago; none when the engine was not running.
     past_rpm: Option<f32>,
     battery_v: f32,
@@ -126,9 +130,10 @@ pub struct Controller {
 }
 
 impl Controller {
-    pub fn new(cal: Calibration) -> Result<Self, &'static str> {
+    /// `kept`: what `at_shut_off` gave when this engine last stopped, if that was before the power went.
+    pub fn new(cal: Calibration, kept: Option<AtShutOff>) -> Result<Self, &'static str> {
         if let Some(p) = cal.problem() { return Err(p); }
-        Ok(Controller { film: Film::new(cal.film), battery_v: 0.0, cycle_s: 1.0, cal, facts: Facts::default(), now: Demand::default(), still_ms: 0, baro_kpa: 101.3, model_kpa: None, past_rpm: None })
+        Ok(Controller { film: Film::new(cal.film), heat: cal.heat.map(|h| Heat::new(h, kept)), battery_v: 0.0, cycle_s: 1.0, cal, facts: Facts::default(), now: Demand::default(), still_ms: 0, baro_kpa: 101.3, model_kpa: None, past_rpm: None })
     }
 
     fn estimate(&self, rpm: f32, tps_pct: f32) -> f32 { self.cal.map_estimate.at(rpm, tps_pct) * self.baro_kpa / 101.3 }
@@ -138,10 +143,21 @@ impl Controller {
         r.tps_pct.filter(|_| r.rpm > 0.0).map(|t| self.estimate(r.rpm, t))
     }
 
+    /// What to keep until the next start. None while the engine turns, or when nothing would use it.
+    pub fn at_shut_off(&self) -> Option<AtShutOff> { self.heat.as_ref().and_then(Heat::kept) }
+
     /// JUDGE: every millisecond.
     pub fn judge(&mut self, r: &Readings) -> Facts {
         self.film.on_tick(r.clt_c, self.facts.state == EngineState::Running);
         let c = &self.cal;
+        let turned = self.facts.state != EngineState::Stopped;
+        if let Some(h) = &mut self.heat {
+            match (turned, r.rpm > 0.0) {
+                (true, false) => h.on_stop(r.iat_c, r.clt_c),
+                (false, true) => h.on_start(r.iat_c, r.clt_c),
+                _ => {}
+            }
+        }
         if r.rpm <= 0.0 {
             self.still_ms = self.still_ms.saturating_add(1);
             if self.still_ms >= BARO_SETTLE_MS && let Some(p) = r.map_kpa.filter(|p| (50.0..=110.0).contains(p)) { self.baro_kpa = p; }
@@ -167,7 +183,9 @@ impl Controller {
         let map = (map + self.map_ahead(estimate, r, map)).clamp(5.0, map.max(self.baro_kpa));
         let c = &self.cal;
         let flow_g_s = self.facts.air_mg * 1e-3 * c.cylinders as f32 * r.rpm / 120.0;
-        let charge_c = r.iat_c + c.coolant_share.at(flow_g_s) * (r.clt_c - r.iat_c);
+        if let Some(h) = &mut self.heat { h.on_air(flow_g_s * 1e-3); }
+        let air_c = self.air_c(r);
+        let charge_c = air_c + c.coolant_share.at(flow_g_s) * (r.clt_c - air_c);
         let air_mg = c.ve.at(r.rpm, map) * map * c.displacement_cc / (R_AIR * (charge_c + 273.15)) * 1e3;
         self.facts = Facts { state, readings: *r, rpm_per_s, map_kpa: map, charge_c, air_mg, foot_off: foot_off(r), running_s, burnable_pct: 0.0 };
         self.facts.burnable_pct = self.burnable_pct();
@@ -246,9 +264,15 @@ impl Controller {
         (estimate - model) * (1.0 - libm::expf(-lead_ms / fill_ms))
     }
 
+    /// The air on its way in: what the sensor says, less the heat it holds from a stand.
+    fn air_c(&self, r: &Readings) -> f32 { self.heat.as_ref().map_or(r.iat_c, |h| h.air_c(r.iat_c)) }
+
+    /// The pulse that gets this much fuel through the injectors as hot as they are.
     fn pulse(&self, fuel_mg: f32) -> Pulse {
-        let i = &self.cal.injector;
-        i.pulse(fuel_mg, i.across_bar(self.facts.map_kpa, self.baro_kpa), self.battery_v, self.cycle_s)
+        let (i, r) = (&self.cal.injector, &self.facts.readings);
+        let flow = self.heat.as_ref().map_or(1.0, |h| h.flow(self.air_c(r), r.clt_c));
+        let p = i.pulse(fuel_mg / flow, i.across_bar(self.facts.map_kpa, self.baro_kpa), self.battery_v, self.cycle_s);
+        Pulse { fuel_mg: p.fuel_mg * flow, ..p }
     }
 
     /// The pulse for cylinder `i`: the demand, corrected for the fuel on its port wall.
@@ -258,6 +282,8 @@ impl Controller {
     pub fn injected(&mut self, i: usize) {
         let mg = self.injection(i).fuel_mg;
         self.film.injected(i, mg);
+        let r = &self.facts.readings;
+        if let Some(h) = &mut self.heat { h.on_fuel(mg * 1e-3, h.air_c(r.iat_c), r.clt_c); }
     }
 
     /// The present demand for the scheduler, for cylinder `i`, with the spark that was decided. Without a usable spark there

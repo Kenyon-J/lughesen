@@ -13,6 +13,7 @@ pub mod load;
 pub mod log;
 pub mod profile;
 pub mod residual;
+pub mod soak;
 pub mod supply;
 pub mod throttle;
 pub mod trigger;
@@ -136,6 +137,8 @@ pub struct EngineOptions {
     pub heat: data::HeatParams,
     /// Fuel on the port walls (`engine.film.*`); applies to the fuel the firmware injects.
     pub film: film::FilmParams,
+    /// The engine has stood, hot, before the run begins.
+    pub soak: Option<(soak::Stood, soak::SoakParams)>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -173,6 +176,9 @@ pub struct Engine {
     dwell_from: Vec<Time>,
     inj_from: Vec<Time>,
     ports: Vec<film::Port>,
+    soak: Option<soak::Soak>,
+    /// Air through the throttle, g/s.
+    air_g_s: f64,
     /// Port wall temperature above the coolant, K; when a charge last burned, s.
     wall_rise: f64,
     burned_at: f64,
@@ -295,6 +301,8 @@ impl Engine {
             (Some(s), Intake::Plenum) => Throttle { bore: s.bore_mm * 1e-3, ..thr },
             _ => thr,
         };
+        let start = prof.at(0.0);
+        let soak = o.soak.map(|(stood, p)| soak::Soak::after(p, stood, start.clt_c, start.iat_c.unwrap_or(T_AMB - 273.15)));
         let omega = match prof.at(0.0).load { LoadSpec::SpeedHold { rpm } => rpm * 6.0, _ => 0.0 };
         let sig = |bus: &mut Bus, pre: &str, k: usize| bus.signal(&format!("drv.{pre}{}_CMD", k + 1));
         let ign: Vec<SignalId> = (0..n).map(|k| sig(bus, "IGN", k)).collect();
@@ -383,6 +391,8 @@ impl Engine {
             next_log: Time::ZERO,
             events: Vec::new(),
             seen: u64::MAX,
+            soak,
+            air_g_s: 0.0,
             theta: START_DEG,
             omega,
             t0: 0.0,
@@ -416,7 +426,8 @@ impl Engine {
     }
 
     fn plan_step(&mut self) {
-        let st = self.prof.at(self.t0);
+        let mut st = self.prof.at(self.t0);
+        if let Some(s) = &self.soak { st.clt_c = s.coolant_c; }
         self.st = st;
         self.seq += 1;
         let w0 = self.omega;
@@ -476,15 +487,20 @@ impl Engine {
         self.wall_rise += (hot - self.wall_rise) * (dt / self.o.film.rise_s).min(1.0);
         self.throttle_step(dt, &st);
         self.air_step(dt, rpm0, &st);
+        if let Some(s) = &mut self.soak {
+            let usual = self.prof.at(self.t0);
+            s.run(dt, self.air_g_s, usual.clt_c, usual.iat_c.unwrap_or(T_AMB - 273.15));
+        }
         self.advance_cylinders(self.theta, th1, rpm0, &st);
         self.step = Some(Step { dt, alpha, theta1: th1, omega1: w1 });
     }
 
-    /// What goes on while the crank stands: the throttle motor, the battery, compression leaking away.
+    /// What goes on while the crank stands: the throttle motor, the battery, air filling the manifold, compression leaking away.
     fn rest(&mut self, dt: f64) {
         let st = self.st;
         self.supply.update(dt, 0.0, if st.starter { 1.0 } else { 0.0 }, st.vbat);
         self.throttle_step(dt, &st);
+        self.air_step(dt, 0.0, &st);
         self.leak(dt);
     }
 
@@ -541,7 +557,7 @@ impl Engine {
     fn air_step(&mut self, dt: f64, rpm: f64, st: &State) {
         // intake air temperature: the profile's, with the engine file's manifold heating kept
         let t_in = st.iat_c.map(|c| c + 273.15).unwrap_or(T_AMB);
-        let t_man = self.d.air.temperature_k + (t_in - T_AMB);
+        let t_man = self.d.air.temperature_k + (t_in - T_AMB) + self.soak.as_ref().map_or(0.0, |s| s.warms_air(self.air_g_s));
         self.man.temp = t_man;
         // fresh charge temperature; the wall heating over the intake stroke is modelled at IVC (`intake_stroke`)
         self.ctx.t_ivc = t_man;
@@ -588,6 +604,7 @@ impl Engine {
             let m_in = self.thr.mass_flow(self.angle.0, P_ATM, t_in, p);
             let m_out = self.d.ve(rpm, p) * p / (R_AIR * self.man.temp) * self.g.displacement() * rpm / 120.0;
             self.man.step(h, m_in, m_out);
+            self.air_g_s += (m_in * 1e3 - self.air_g_s) * (h / 0.1);
         }
         self.ctx.p_man = self.man.p;
     }
@@ -871,6 +888,7 @@ impl Engine {
                     };
                     let noise = self.gauss();
                     let (m, small) = self.injector.mass_kg(pulse, vbat, dp, noise);
+                    let m = m * self.soak.as_ref().map_or(1.0, |s| s.flow(dp, self.p_of(k)));
                     let wall = self.st.clt_c + self.wall_rise;
                     self.ports[k].inject(&self.o.film, wall, t.as_secs_f64(), m);
                     self.inj_info[k] = (dp, vbat);
@@ -1031,6 +1049,7 @@ impl Plant for Engine {
             Q::ThrottleDeg => self.angle.0,
             Q::PedalPct => self.st.pedal,
             Q::CltC => self.st.clt_c,
+            Q::IatC if let Some(s) = &self.soak => s.sensor_c,
             Q::IatC => self.st.iat_c.unwrap_or(T_AMB - 273.15),
             Q::Vbat => self.supply.vbat,
         })

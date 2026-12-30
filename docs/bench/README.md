@@ -31,6 +31,8 @@ shorter than the injector repeats well, so their fuel varies by 5 to 9 %. That i
 * **Engines** (`crates/sim/engines/`): TOML files with a `[sources]` entry for every value. The Ford 2.9 BOB, GM LS1 and
   Mazda BP-4W are calibrated to their published torque and power.
 * **Injectors, coils, vehicle supply** (`crates/sim/components/`): min / typ / max ranges, chosen by the run's `corner`.
+* **Hot restarts**: `[engine] soak = { minutes = 30.0 }` starts with an engine that has stood hot: fuel boiling in the injectors, a
+  heat-soaked air sensor ([design](2026-12-30-heat-soak-design.md)).
 * **Throttles** (`components/throttles/`): a Bosch-type single body and twin linked motorbike racks. `[engine] throttle = "dbw"`
   runs the plant, with a simulated controller or the firmware through the board's H-bridge; `intake = "itb"` gives every
   cylinder its own runner and throttle.

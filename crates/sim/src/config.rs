@@ -379,6 +379,9 @@ pub struct EngineRun {
     /// Fuel sticks to the port walls and evaporates (the engine file's `[film]`). false: all of it is in the next charge.
     #[serde(default = "on")]
     pub fuel_film: bool,
+    /// The engine starts hot, having stood with the key off (`soak = { minutes = 30.0 }`): coolant and air before that as in the profile.
+    #[serde(default)]
+    pub soak: Option<crate::engine::soak::Stood>,
     #[serde(default = "lp")]
     pub log_period: String,
     /// Fuel research octane number (knock onset).

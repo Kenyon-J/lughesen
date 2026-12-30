@@ -5,13 +5,14 @@
 use crate::{
     boardfile::{Board, BoardFile, CornerMode},
     config::RunConfig,
-    engine::{air::Throttle, throttle::ThrottleSpec, coil::{Coil, CoilSpec}, cylinder::P_ATM, data::EngineData, flame, residual::ResidualModel, injector::{Injector, InjectorSpec}, FuelSystem, Intake, AFR_ST, FULL_LOAD_RPM},
+    engine::{air::Throttle, throttle::ThrottleSpec, coil::{Coil, CoilSpec}, cylinder::P_ATM, data::EngineData, soak, flame, residual::ResidualModel, injector::{Injector, InjectorSpec}, FuelSystem, Intake, AFR_ST, FULL_LOAD_RPM},
     sensor::SensorSpec,
 };
 use anyhow::{bail, Context};
 use lughesen_core::{
     features::{Settings, driver, idle, least_air, overrun}, throttle::ThrottleCal,
     film::FilmCal,
+    heat::{AtShutOff, HeatCal},
     control::{Calibration, LoadSource},
     injector::{FuelPressure, Injector as InjectorCal},
     sensors::{FrontEnd, SensorConfig, SensorsConfig, SupplyConfig, Transfer, NTC_POINTS},
@@ -29,6 +30,8 @@ pub struct Tune {
     pub features: Settings,
     /// With `throttle = "dbw"` and `dbw_control = "firmware"`; idle control and the pedal come with it.
     pub throttle: Option<ThrottleCal>,
+    /// With `[engine] soak`: what the firmware noted when the engine was shut off, long ago.
+    pub kept: Option<AtShutOff>,
 }
 
 /// Beyond this the spark meets a charge too thin and too cool to light reliably. Estimate.
@@ -85,6 +88,11 @@ impl Tune {
         let d = &d;
         let cal = calibration(d, &injector, &coil, e.fuel_system, e.rail_bar, e.fuel_film, plate.is_some());
         if let Some(p) = cal.problem() { bail!("base tune: {p}"); }
+        let start = crate::engine::profile::Profile::new(&cfg.profile)?.at(0.0);
+        let kept = e.soak.filter(|s| s.remembered).map(|_| {
+            let (clt, air) = (start.clt_c, start.iat_c.unwrap_or(crate::engine::air::T_AMB - 273.15));
+            AtShutOff { air_c: air as f32, sensor_c: air as f32, injector_c: (air + soak::COOLANT_SHARE * (clt - air)) as f32 }
+        });
         let mut features = Settings { cranking_spark: Some(Default::default()), ..Settings::default() };
         if plate.is_some() {
             let idle = idle(d);
@@ -93,8 +101,17 @@ impl Tune {
             features.least_air = Some(least_air::Settings { most_pct: Curve { y: idle.torque_pct.y.map(|t| 3.0 * t), ..idle.torque_pct } });
             features.idle = Some(idle);
         }
-        Ok(Tune { cal, sensors: sensors(cfg, base, &board, d)?, features, throttle: plate.map(|t| position(&t, d)) })
+        Ok(Tune { cal, sensors: sensors(cfg, base, &board, d)?, features, throttle: plate.map(|t| position(&t, d)), kept })
     }
+}
+
+/// What the injectors and the air sensor do after a stand, as found with typical parts and petrol, at idle.
+fn heat(typ: &soak::SoakParams, fuel: FuelSystem, rail_bar: f64) -> HeatCal {
+    const IDLE_KPA: f64 = 40.0;
+    let across_bar = match fuel { FuelSystem::Return => rail_bar, FuelSystem::Returnless => rail_bar + (P_ATM / 1e3 - IDLE_KPA) / 100.0 };
+    let at = [20.0, 50.0, 65.0, 80.0, 95.0, 110.0];
+    HeatCal { hot_from_c: 60.0, coolant_share: soak::COOLANT_SHARE as f32, injector_pace: typ.injector_pace() as f32, sensor_air_g: soak::SENSOR_AIR_G as f32,
+        injector_fuel_g: typ.injector_fuel_g() as f32, flow: Curve { x: at.map(|t| t as f32), y: at.map(|t| typ.passes(t, across_bar, IDLE_KPA * 1e3) as f32) } }
 }
 
 fn calibration(d: &EngineData, inj: &InjectorSpec, coil: &CoilSpec, fuel: FuelSystem, rail_bar: f64, film: bool, idle_control: bool) -> Calibration {
@@ -158,6 +175,7 @@ fn calibration(d: &EngineData, inj: &InjectorSpec, coil: &CoilSpec, fuel: FuelSy
         film: FilmCal { stick: curve(WALL, WALL.map(|t| film.stick(t as f64))), dry_s: curve(WALL, WALL.map(|t| film.dry_s(t as f64))),
             // Estimates. Warm, 3 to 6 do about equally well: docs/firmware/2026-12-30-fuelling-architecture.md, section 1.
             may_dry_faster: curve(WALL, [1.25, 1.25, 1.25, 1.25, 1.25, 4.8, 6.0, 6.0]), leanest: 1.1, richest: 0.7, rise_c: film.rise_k as f32, rise_s: film.rise_s as f32 },
+        heat: Some(heat(&d.soak.typical(), fuel, rail_bar)),
         dwell_ms: curve(VOLTS, VOLTS.map(|v| typ_coil.time_to(amps, v as f64).unwrap_or(7.5e-3).min(7.5e-3) * 1e3)),
         // a little rich, for the first sparks
         crank: curve(CLT, CLT.map(|t| 1.1 * need(t as f64))),

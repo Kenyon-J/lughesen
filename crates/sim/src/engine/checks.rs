@@ -115,7 +115,7 @@ impl SaidOff {
 }
 
 /// Throttle checks: limp return after the bridge is cut, tracking against the target, motor current, ITB bank balance.
-pub struct ThrottleCheck { t: Tally, kind: TKind, s: [SignalId; 5], angle: f64, target: f64, fw_target: bool, limp: f64, imax: f64,
+pub struct ThrottleCheck { t: Tally, kind: TKind, s: [SignalId; 5], angle: f64, target: f64, fw_target: bool, limp: f64, imax: f64, wide_open: f64,
     pending: Option<Time>, err_from: Option<Time>, over: bool, hist: std::collections::VecDeque<f64> }
 
 #[derive(Clone, Copy)]
@@ -123,8 +123,12 @@ enum TKind { Limp, Track, Current, Bank }
 
 impl Observer for ThrottleCheck {
     /// The firmware's own target, once it states one, replaces the profile's.
-    fn on_note(&mut self, _: Time, n: &lughesen_hal::Note, _: &Ctx) {
-        if let lughesen_hal::Note::ThrottleTarget { deg } = n { (self.target, self.fw_target) = (*deg as f64, true); }
+    fn on_note(&mut self, t: Time, n: &lughesen_hal::Note, _: &Ctx) {
+        if let lughesen_hal::Note::ThrottleTarget { deg } = n {
+            (self.target, self.fw_target) = (*deg as f64, true);
+            // every millisecond, so a plate that hangs is seen too
+            if let TKind::Track = self.kind { self.track(t); }
+        }
     }
     fn on_change(&mut self, c: &Change, _: &Ctx) {
         let [angle, target, off, i, bank] = self.s;
@@ -147,18 +151,7 @@ impl Observer for ThrottleCheck {
             TKind::Track => {
                 if c.id == angle { self.angle = c.value; }
                 if c.id == target && !self.fw_target { self.target = c.value; }
-                if c.id == angle || c.id == target {
-                    if (self.angle - self.target).abs() > 2.0 {
-                        let from = *self.err_from.get_or_insert(c.t);
-                        if c.t - from > Time::ms(200) && !self.over {
-                            self.over = true;
-                            self.t.hit(c.t, format!("throttle {:.1} deg vs target {:.1} deg for over 200 ms", self.angle, self.target));
-                        }
-                    } else {
-                        self.err_from = None;
-                        self.over = false;
-                    }
-                }
+                if c.id == angle || c.id == target { self.track(c.t); }
             }
             TKind::Current => {
                 if c.id == i {
@@ -196,18 +189,31 @@ impl Observer for ThrottleCheck {
     }
 }
 
+impl ThrottleCheck {
+    fn track(&mut self, t: Time) {
+        // the plate can turn a little past wide open, where its sensor reads 100 % and no more air gets in
+        if (self.angle.min(self.wide_open) - self.target.min(self.wide_open)).abs() <= 2.0 {
+            (self.err_from, self.over) = (None, false);
+        } else if t - *self.err_from.get_or_insert(t) > Time::ms(200) && !self.over {
+            self.over = true;
+            self.t.hit(t, format!("throttle {:.1} deg vs target {:.1} deg for over 200 ms", self.angle, self.target));
+        }
+    }
+}
+
 impl Check for ThrottleCheck {
     fn result(&self) -> CheckResult { self.t.result() }
 }
 
-pub fn throttle_checks(bus: &mut Bus) -> Vec<Box<dyn Check>> {
+/// `wide_open`: the plate angle beyond which no more air gets in.
+pub fn throttle_checks(bus: &mut Bus, wide_open: f64) -> Vec<Box<dyn Check>> {
     let s = ["dbw.angle", "dbw.target", "dbw.off", "dbw.i", "engine.bank_air"].map(|n| bus.signal(n));
     let (l, m) = (bus.signal("dbw.limp"), bus.signal("dbw.imax"));
     let (limp, imax) = (bus.get(l), bus.get(m));
     [("throttle_limp_return", TKind::Limp), ("dbw_tracking", TKind::Track), ("bridge_current", TKind::Current), ("bank_imbalance", TKind::Bank)]
         .into_iter()
         .map(|(name, kind)| -> Box<dyn Check> {
-            Box::new(ThrottleCheck { t: Tally { name, count: 0, first: None }, kind, s, angle: limp, target: 0.0, fw_target: false, limp, imax,
+            Box::new(ThrottleCheck { t: Tally { name, count: 0, first: None }, kind, s, angle: limp, target: 0.0, fw_target: false, limp, imax, wide_open,
                 pending: None, err_from: None, over: false, hist: Default::default() })
         })
         .collect()
@@ -273,5 +279,26 @@ mod tests {
         assert!(!c.belied(1, Time::ms(901)));
         c.fuel(0, Time::ms(950));
         assert!(!c.belied(0, Time::ms(2000)));
+    }
+
+    /// Nothing moves, so only the firmware's own words show the time passing.
+    #[test]
+    fn a_throttle_plate_that_hangs_is_seen() {
+        use crate::boardfile::{BoardFile, CornerMode, GENERIC};
+        use rand_chacha::{ChaCha8Rng, rand_core::SeedableRng};
+        struct Clock;
+        impl crate::model::EngineClock for Clock {
+            fn angle_deg(&self, _: Time) -> f64 { 0.0 }
+            fn rpm(&self) -> f64 { 0.0 }
+        }
+        let board = BoardFile::parse(GENERIC, "g").unwrap().resolve(CornerMode::Typ, &mut ChaCha8Rng::seed_from_u64(1)).unwrap();
+        let fails = |deg: f32| {
+            let mut bus = Bus::new();
+            let mut checks = throttle_checks(&mut bus, 83.0);
+            let ctx = Ctx { clock: &Clock, bus: &bus, board: &board };
+            for ms in 0..300 { for c in &mut checks { c.on_note(Time::ms(ms), &lughesen_hal::Note::ThrottleTarget { deg }, &ctx); } }
+            checks.iter().map(|c| c.result()).find(|r| r.name == "dbw_tracking").unwrap().violations
+        };
+        assert_eq!((fails(0.0), fails(20.0)), (0, 1), "the plate stays at 0");
     }
 }

@@ -87,7 +87,7 @@ struct WidebandParts {
 type Picked = (Vec<(String, crate::range::Range)>, Vec<String>);
 
 /// The engine file's own ranges, resolved.
-type EngineParts = (crate::engine::data::HeatParams, crate::engine::film::FilmParams);
+type EngineParts = (crate::engine::data::HeatParams, crate::engine::film::FilmParams, Option<crate::engine::soak::SoakParams>);
 
 /// Resolve the wideband (if fitted) and the engine's wall heat transfer, and check the run's `[[margin]]` names
 /// against everything picked.
@@ -117,7 +117,8 @@ fn wideband_parts(cfg: &RunConfig, base: &Path, board: &Board, seed: u64, engine
     };
     // last, so that older runs keep their random picks
     let film = engine.map(|d| d.film.resolve(&mut picker));
-    let heat = heat.zip(film);
+    let soak = engine.filter(|_| cfg.engine.as_ref().is_some_and(|e| e.soak.is_some())).map(|d| d.soak.resolve(&mut picker));
+    let heat = heat.zip(film).map(|(heat, film)| (heat, film, soak));
     picker.check_margins()?;
     for (k, f) in cfg.sensor_fault.iter().enumerate() {
         if f.kind.is_wideband() {
@@ -251,6 +252,7 @@ where
                     fuel_ron: e.fuel_ron,
                     heat: heat.as_ref().expect("resolved with the engine").0,
                     film: if e.fuel_film { heat.as_ref().expect("resolved with the engine").1.clone() } else { crate::engine::film::FilmParams::none() },
+                    soak: e.soak.zip(heat.as_ref().and_then(|h| h.2)),
                     vr: match &cfg.sensors.crank {
                         Some(c) => {
                             let text = std::fs::read_to_string(base.join(&c.part)).with_context(|| format!("{}: cannot read", c.part.display()))?;
@@ -299,7 +301,7 @@ where
         for c in engine_checks(d, &world.board, &mut world.bus) {
             world.add_check(c);
         }
-        for c in crate::engine::checks::throttle_checks(&mut world.bus) {
+        for c in crate::engine::checks::throttle_checks(&mut world.bus, 90.0 - d.air.throttle_closed_deg) {
             world.add_check(c);
         }
         if !world.hal.knock.is_empty() {
