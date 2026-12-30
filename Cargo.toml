@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/board", "crates/hal", "crates/core", "crates/sim"]
+members = ["crates/board", "crates/cal", "crates/hal", "crates/core", "crates/sim"]
 
 [workspace.package]
 edition = "2024"
@@ -9,6 +9,7 @@ repository = "https://github.com/Kenyon-J/lughesen"
 
 [workspace.dependencies]
 lughesen-board = { path = "crates/board" }
+lughesen-cal = { path = "crates/cal" }
 lughesen-hal = { path = "crates/hal" }
 lughesen-core = { path = "crates/core" }
 serde = { version = "1", features = ["derive"] }

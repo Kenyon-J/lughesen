@@ -5,7 +5,7 @@ const CLT: [f32; 8] = [-40.0, -20.0, 0.0, 20.0, 40.0, 60.0, 70.0, 90.0];
 
 fn idle() -> Idle {
     Idle::new(Settings { target_rpm: Curve { x: CLT, y: [1300.0, 1300.0, 1200.0, 1050.0, 950.0, 850.0, 800.0, 800.0] }, torque_pct: Curve { x: CLT, y: [20.0; 8] },
-        start_pct: Curve { x: CLT, y: [10.0; 8] }, start_s: 4.0, reserve_pct: 2.0, p: 0.02, i: 0.01, most_trim_pct: 5.0, learn_within_rpm: 300.0, learn_after_s: 3.0, lead_s: 0.2, least_charge: 0.8 }).unwrap()
+        start_pct: Curve { x: CLT, y: [10.0; 8] }, start_s: 4.0, reserve_pct: 2.0, p: 0.02, i: 0.01, most_trim_pct: 5.0, learn_within_rpm: 300.0, learn_after_s: 3.0, lead_s: 0.2, least_charge: 0.8 })
 }
 
 /// Warm, long after the start, foot off.

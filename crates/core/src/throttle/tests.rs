@@ -27,7 +27,7 @@ impl Plate {
 #[test]
 fn learns_the_closed_stop_then_follows_the_target() {
     for offset in [-0.9, 0.0, 0.9] {
-        let (mut t, mut p) = (Throttle::new(cal()).unwrap(), Plate { deg: 7.0, speed: 0.0, offset });
+        let (mut t, mut p) = (Throttle::new(cal()), Plate { deg: 7.0, speed: 0.0, offset });
         let mut ms = 0;
         while t.seeking() { p.step(t.on_tick(1.0, &p.seen(0.0)).unwrap()); ms += 1; }
         assert!(ms < 300 && (t.zero_deg() - offset).abs() < 0.05, "{ms} ms, {} for {offset}", t.zero_deg());
@@ -40,7 +40,7 @@ fn learns_the_closed_stop_then_follows_the_target() {
 
 #[test]
 fn lets_go_without_a_position_and_does_not_seek_while_turning() {
-    let mut t = Throttle::new(cal()).unwrap();
+    let mut t = Throttle::new(cal());
     let p = Plate { deg: 7.0, speed: 0.0, offset: 0.0 };
     assert!(t.on_tick(10.0, &p.seen(900.0)).unwrap() > 0.0 && !t.seeking());
     assert_eq!(t.on_tick(10.0, &Readings { tps_pct: None, ..p.seen(900.0) }), None);

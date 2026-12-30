@@ -1,14 +1,17 @@
 //! The pedal, as torque. It starts from the least the engine makes without a foot on it, so it has no dead travel.
 use super::Feature;
 use crate::{facts::Facts, request::{Decision, Request}, table::Curve};
+use lughesen_cal::settings;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Settings {
-    /// Share (0..1) of the torque above idle, by pedal %.
-    pub pedal: Curve<8>,
-    /// Lifting off takes at least this long from full torque to none, so that the air does not run out before idle
-    /// control has the engine.
-    pub release_s: f32,
+settings! {
+    /// The driver's pedal asks for torque.
+    pub struct Settings in "driver." on Pedal {
+        /// Share of the torque above idle, by pedal.
+        pub pedal: Curve<8> ["share", 0.0..=1.0, by "%"],
+        /// Lifting off takes at least this long from full torque to none, so that the air does not run out before idle
+        /// control has the engine.
+        pub release_s: f32 ["s", 0.01..=10.0],
+    }
 }
 
 pub struct Driver { s: Settings, share: f32 }
@@ -16,9 +19,7 @@ pub struct Driver { s: Settings, share: f32 }
 impl Feature for Driver {
     type Settings = Settings;
 
-    fn new(s: Settings) -> Result<Self, &'static str> {
-        if s.pedal.valid(0.0, 1.0) && s.release_s > 0.0 { Ok(Driver { s, share: 0.0 }) } else { Err("driver's pedal") }
-    }
+    fn new(s: Settings) -> Self { Driver { s, share: 0.0 } }
 
     fn ask(&mut self, facts: &Facts, last: &Decision) -> Request {
         let pressed = facts.readings.pedal_pct.filter(|_| !facts.foot_off).map_or(0.0, |p| self.s.pedal.at(p));
@@ -34,7 +35,7 @@ mod tests {
     use crate::sensors::Readings;
 
     fn driver() -> Driver {
-        Driver::new(Settings { pedal: Curve { x: core::array::from_fn(|i| i as f32 * 100.0 / 7.0), y: core::array::from_fn(|i| i as f32 / 7.0) }, release_s: 0.5 }).unwrap()
+        Driver::new(Settings { pedal: Curve { x: core::array::from_fn(|i| i as f32 * 100.0 / 7.0), y: core::array::from_fn(|i| i as f32 / 7.0) }, release_s: 0.5 })
     }
     fn wanted(d: &mut Driver, pedal: Option<f32>) -> f32 {
         let facts = Facts { readings: Readings { pedal_pct: pedal, ..Readings::default() }, foot_off: pedal.is_none_or(|p| p < 2.0), ..Facts::default() };

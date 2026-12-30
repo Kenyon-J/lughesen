@@ -2,6 +2,7 @@
 //! it (`plan`). The pipeline calls them in that order.
 //! Design: docs/firmware/2026-12-29-tables-design.md.
 use crate::{facts::{EngineState, Facts}, film::{Film, FilmCal}, heat::{AtShutOff, Heat, HeatCal}, injector::{Injector, Pulse}, request::{Offer, cut_order}, scheduler::{MAX_CYLINDERS, Plan}, sensors::Readings, table::{Curve, Table, solve}};
+use lughesen_cal::{Switch, choice, settings};
 
 /// Gas constant of air, J/(kg K).
 const R_AIR: f32 = 287.05;
@@ -17,93 +18,93 @@ const TREND_S: f32 = 0.05;
 /// Pedal below this, %: the driver's foot is off it.
 const FOOT_OFF_PCT: f32 = 2.0;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LoadSource {
+    #[default]
     /// Manifold pressure sensor; the estimate from throttle and speed stands in when it fails.
     ManifoldPressure,
     /// Always the estimate from throttle and speed (alpha-N), for engines without a steady manifold pressure.
     Throttle,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Calibration {
-    /// Of one cylinder.
-    pub displacement_cc: f32,
-    pub cylinders: u8,
-    /// The cylinder bank of each firing position, 0 or 1: a cut takes from both alike.
-    pub banks: [u8; MAX_CYLINDERS],
-    /// Manifold pressure of full torque, kPa. Every torque in % is a share of what the engine makes on it.
-    pub full_kpa: f32,
-    pub stoich_afr: f32,
-    pub load: LoadSource,
-    /// Volumetric efficiency referred to manifold pressure and charge temperature, by rpm and kPa.
-    pub ve: Table<16, 16>,
-    pub lambda: Table<8, 8>,
-    /// Degrees before TDC, by rpm and kPa.
-    pub advance: Table<16, 16>,
-    /// Share of the torque left, by degrees later than the advance table. Falls from 1.
-    pub late_spark: Curve<6>,
-    /// Manifold pressure (kPa) by rpm and throttle %.
-    pub map_estimate: Table<12, 12>,
-    /// Throttle assumed when its sensor is lost as well as the manifold's: about where it idles.
-    pub fallback_tps_pct: f32,
-    /// Charge temperature: the coolant's share against the intake air's, by air flow in g/s.
-    pub coolant_share: Curve<6>,
-    /// Intake manifold behind the throttle, litres. Sets how fast its pressure follows the throttle.
-    pub manifold_l: f32,
-    /// Intake valve closing, degrees before compression TDC: when a cylinder's air is settled.
-    pub ivc_btdc_deg: f32,
-    pub injector: Injector,
-    /// Richest lambda that still burns well. Below 1 also so that air for the fuel on the walls is always less than the air
-    /// that wetted them: it must die away, not feed itself.
-    pub richest: f32,
-    /// When the injector closes, by rpm.
-    pub inj_end_btdc_deg: Curve<8>,
-    pub film: FilmCal,
-    /// None: a hot restart gets no correction.
-    pub heat: Option<HeatCal>,
-    /// By battery voltage.
-    pub dwell_ms: Curve<8>,
-    /// Fuel multipliers by coolant temperature. `crank` stands alone and is referred to lambda 1; `after_start` (an addition) fades to nothing over
-    /// `after_start_s` and comes on top of `warm_up`.
-    pub crank: Curve<8>,
-    pub after_start: Curve<8>,
-    pub after_start_s: f32,
-    pub warm_up: Curve<8>,
-    /// Running above `run_rpm`, cranking again below `crank_rpm`.
-    pub run_rpm: f32,
-    pub crank_rpm: f32,
-    /// Throttle beyond this while cranking: no fuel, to clear a flooded engine.
-    pub flood_clear_pct: f32,
+choice!(LoadSource { ManifoldPressure = "manifold pressure", Throttle = "throttle" });
+
+settings! {
+    /// The spark of best torque, where knock keeps the engine from using it. Off: the spark table is that spark everywhere.
+    pub struct BestSpark in "best_spark." on Spark {
+        /// Degrees before TDC. Torque lost by a late spark is reckoned from here.
+        pub btdc: Table<16, 16> ["° BTDC", -20.0..=80.0, by "rpm", "kPa"; tables],
+    }
 }
 
-impl Calibration {
-    /// None when usable, else what is wrong.
-    pub fn problem(&self) -> Option<&'static str> {
-        let rules = [
-            (self.displacement_cc > 0.0 && (1..=MAX_CYLINDERS).contains(&(self.cylinders as usize)) && self.stoich_afr > 1.0, "engine size or fuel"),
-            (self.banks.iter().all(|b| *b < 2), "cylinder banks"),
-            ((80.0..=400.0).contains(&self.full_kpa), "pressure of full torque"),
-            (self.ve.valid(0.0, 2.0), "volumetric efficiency table"),
-            (self.lambda.valid(0.5, 1.5), "lambda table"),
-            (self.advance.valid(-20.0, 60.0), "advance table"),
-            (self.late_spark.valid(0.0, 1.0) && self.late_spark.x[0] == 0.0 && self.late_spark.y[0] == 1.0 && self.late_spark.y.windows(2).all(|w| w[0] >= w[1]), "late spark curve"),
-            (self.map_estimate.valid(1.0, 500.0), "manifold pressure estimate"),
-            (self.fallback_tps_pct >= 0.0 && self.fallback_tps_pct <= 100.0, "fallback throttle"),
-            (self.coolant_share.valid(0.0, 1.0), "coolant share"),
-            (self.injector.usable(), "injector"),
-            ((0.6..=0.95).contains(&self.richest), "richest mixture"),
-            (self.manifold_l > 0.0, "manifold volume"),
-            (self.ivc_btdc_deg.is_finite() && self.inj_end_btdc_deg.valid(self.ivc_btdc_deg, 719.0), "end of injection"),
-            (self.film.usable(), "fuel film"),
-            (self.heat.is_none_or(|h| h.usable()), "heat after a stand"),
-            (self.dwell_ms.valid(0.0, 20.0), "dwell"),
-            (self.crank.valid(0.0, 10.0) && self.warm_up.valid(0.0, 5.0) && self.after_start.valid(0.0, 5.0), "enrichment"),
-            (self.after_start_s > 0.0, "after-start time"),
-            (self.crank_rpm > 0.0 && self.run_rpm > self.crank_rpm, "cranking speeds"),
-            (self.flood_clear_pct > 0.0, "flood clear"),
-        ];
-        rules.into_iter().find(|r| !r.0).map(|r| r.1)
+settings! {
+    /// The engine by its tables.
+    pub struct Calibration in "" on Engine {
+        /// Of one cylinder.
+        pub displacement_cc: f32 ["cc", 20.0..=2000.0; setup],
+        /// How many there are.
+        pub cylinders: u8 ["", 1.0..=8.0; setup],
+        /// The cylinder bank of each firing position, 0 or 1: a cut takes from both alike.
+        pub banks: [u8; MAX_CYLINDERS] ["", 0.0..=1.0; setup],
+        /// Manifold pressure of full torque, kPa. Every torque in % is a share of what the engine makes on it.
+        pub full_kpa: f32 ["kPa", 80.0..=400.0; setup],
+        /// Mass of air that burns one of fuel: 14.7 for petrol.
+        pub stoich_afr: f32 ["", 3.0..=20.0; setup],
+        /// Where the load comes from.
+        pub load: LoadSource ["", 0.0..=1.0; setup],
+        /// Volumetric efficiency referred to manifold pressure and charge temperature.
+        pub ve: Table<16, 16> ["share", 0.0..=2.0, by "rpm", "kPa"; tables],
+        /// Mixture to aim for.
+        pub lambda: Table<8, 8> ["λ", 0.5..=1.5, by "rpm", "kPa"; tables],
+        /// The spark: best torque, or as near to it as knock allows.
+        pub advance: Table<16, 16> ["° BTDC", -20.0..=60.0, by "rpm", "kPa"; tables],
+        pub best_spark: Switch<BestSpark>,
+        /// Share of the torque left, by degrees later than the spark of best torque. Falls from 1.
+        pub late_spark: Curve<6> ["share", 0.0..=1.0, by "°"; expert],
+        /// Manifold pressure by speed and throttle.
+        pub map_estimate: Table<12, 12> ["kPa", 1.0..=500.0, by "rpm", "%"; tables],
+        /// Throttle assumed when its sensor is lost as well as the manifold's: about where it idles.
+        pub fallback_tps_pct: f32 ["%", 0.0..=100.0; expert],
+        /// Charge temperature: the coolant's share against the intake air's, by air flow.
+        pub coolant_share: Curve<6> ["share", 0.0..=1.0, by "g/s"; expert],
+        /// Intake manifold behind the throttle. Sets how fast its pressure follows the throttle.
+        pub manifold_l: f32 ["l", 0.02..=50.0; expert],
+        /// Fuel for the manifold pressure there will be when the intake valve closes, not for that of the moment. It makes no
+        /// difference while throttle and speed are steady.
+        pub look_ahead: bool ["", 0.0..=1.0; expert],
+        /// Intake valve closing, degrees before compression TDC: when a cylinder's air is settled.
+        pub ivc_btdc_deg: f32 ["° BTDC", 30.0..=240.0; setup],
+        pub injector: Injector,
+        /// Richest lambda that still burns well. Below 1 also so that air for the fuel on the walls is always less than the air
+        /// that wetted them: it must die away, not feed itself.
+        pub richest: f32 ["λ", 0.6..=0.95; expert],
+        /// When the injector closes.
+        pub inj_end_btdc_deg: Curve<8> ["° BTDC", 30.0..=719.0, by "rpm"; expert],
+        pub film: Switch<FilmCal>,
+        pub heat: Switch<HeatCal>,
+        /// Time to charge a coil, by battery voltage.
+        pub dwell_ms: Curve<8> ["ms", 0.0..=20.0, by "V"; tables],
+        /// Fuel while cranking, against lambda 1, by coolant temperature.
+        pub crank: Curve<8> ["x", 0.0..=10.0, by "°C"; tables],
+        /// Added after the start on top of `warm_up`, by coolant temperature. It fades to nothing over `after_start_s`.
+        pub after_start: Curve<8> ["x", 0.0..=5.0, by "°C"; tables],
+        /// How long `after_start` lasts.
+        pub after_start_s: f32 ["s", 0.1..=600.0],
+        /// Fuel for an engine not yet warm, by coolant temperature.
+        pub warm_up: Curve<8> ["x", 0.5..=5.0, by "°C"; tables],
+        /// The engine runs once it is faster than this.
+        pub run_rpm: f32 ["rpm", 100.0..=2000.0],
+        /// It is being cranked again when slower than this.
+        pub crank_rpm: f32 ["rpm", 30.0..=1000.0],
+        /// Throttle beyond this while cranking: no fuel, to clear a flooded engine. Above 100: never.
+        pub flood_clear_pct: f32 ["%", 1.0..=101.0],
+    }
+    rules(s) {
+        s.late_spark.x[0] == 0.0 && s.late_spark.y[0] == 1.0 => "late_spark" is "does not begin with all the torque at 0°",
+        s.late_spark.y.windows(2).all(|w| w[0] >= w[1]) => "late_spark" is "rises",
+        s.late_spark.y[5] > 0.0 => "late_spark" is "leaves no torque at all",
+        s.inj_end_btdc_deg.y.iter().all(|end| *end >= s.ivc_btdc_deg) => "inj_end_btdc_deg" is "is later than the intake valve closes",
+        s.run_rpm > s.crank_rpm => "run_rpm" is "is not above crank_rpm",
     }
 }
 
@@ -134,7 +135,7 @@ pub struct Controller {
     cut_order: [u8; MAX_CYLINDERS],
     /// Manifold pressure by the filling model alone: follows the estimate with the manifold's lag.
     model_kpa: Option<f32>,
-    film: Film,
+    film: Option<Film>,
     heat: Option<Heat>,
     /// The speed a while ago; none when the engine was not running.
     past_rpm: Option<f32>,
@@ -145,9 +146,9 @@ pub struct Controller {
 
 impl Controller {
     /// `kept`: what `at_shut_off` gave when this engine last stopped, if that was before the power went.
-    pub fn new(cal: Calibration, kept: Option<AtShutOff>) -> Result<Self, &'static str> {
-        if let Some(p) = cal.problem() { return Err(p); }
-        Ok(Controller { cut_order: cut_order(&cal.banks, cal.cylinders), film: Film::new(cal.film), heat: cal.heat.map(|h| Heat::new(h, kept)), battery_v: 0.0, cycle_s: 1.0, cal, facts: Facts::default(), now: Demand::default(), still_ms: 0, baro_kpa: 101.3, map_over_baro: 0.0, model_kpa: None, past_rpm: None })
+    /// `cal` has been checked.
+    pub fn new(cal: Calibration, kept: Option<AtShutOff>) -> Self {
+        Controller { cut_order: cut_order(&cal.banks, cal.cylinders), film: cal.film.get().map(|f| Film::new(*f)), heat: cal.heat.get().map(|h| Heat::new(*h, kept)), battery_v: 0.0, cycle_s: 1.0, cal, facts: Facts::default(), now: Demand::default(), still_ms: 0, baro_kpa: 101.3, map_over_baro: 0.0, model_kpa: None, past_rpm: None }
     }
 
     fn estimate(&self, rpm: f32, tps_pct: f32) -> f32 { self.cal.map_estimate.at(rpm, tps_pct) * self.baro_kpa / 101.3 }
@@ -162,7 +163,7 @@ impl Controller {
 
     /// JUDGE: every millisecond.
     pub fn judge(&mut self, r: &Readings) -> Facts {
-        self.film.on_tick(r.clt_c, self.facts.state == EngineState::Running);
+        if let Some(f) = &mut self.film { f.on_tick(r.clt_c, self.facts.state == EngineState::Running); }
         let still = r.rpm <= 0.0;
         // a starter that turns the engine empties the manifold long before the speed is known
         self.still_ms = if still && !r.turning { self.still_ms.saturating_add(1) } else { 0 };
@@ -248,8 +249,16 @@ impl Controller {
 
     /// Torque with this manifold pressure and the table's spark, as a share of the engine's best.
     fn torque_pct(&self, kpa: f32) -> f32 {
-        let (ve, rpm) = (&self.cal.ve, self.facts.readings.rpm);
-        100.0 * ve.at(rpm, kpa) * kpa / (ve.at(rpm, self.cal.full_kpa) * self.cal.full_kpa)
+        let (c, rpm) = (&self.cal, self.facts.readings.rpm);
+        let spark = |kpa| c.late_spark.at(self.best_btdc(kpa) - c.advance.at(rpm, kpa));
+        100.0 * c.ve.at(rpm, kpa) * kpa / (c.ve.at(rpm, c.full_kpa) * c.full_kpa) * (spark(kpa) / spark(c.full_kpa))
+    }
+
+    /// The spark of best torque. The table's own is never earlier.
+    fn best_btdc(&self, kpa: f32) -> f32 {
+        let rpm = self.facts.readings.rpm;
+        let ours = self.cal.advance.at(rpm, kpa);
+        self.cal.best_spark.get().map_or(ours, |b| b.btdc.at(rpm, kpa).max(ours))
     }
 
     /// The least torque whose air burns the fuel coming off the port walls, which cannot be kept out. Of the fuel for a cold
@@ -258,7 +267,7 @@ impl Controller {
         let (c, f) = (&self.cal, &self.facts);
         if f.air_mg <= 0.0 || self.now.enrichment <= 0.0 { return 0.0; }
         let n = c.cylinders as usize;
-        let walls_mg = (0..n).map(|i| self.film.from_wall(i, self.cycle_s, self.lead())).sum::<f32>() / n as f32;
+        let walls_mg = self.film.as_ref().map_or(0.0, |w| (0..n).map(|i| w.from_wall(i, self.cycle_s, self.lead())).sum::<f32>() / n as f32);
         let air_mg = walls_mg / self.now.enrichment * c.stoich_afr * c.richest;
         self.torque_pct(f.map_kpa) * air_mg / f.air_mg
     }
@@ -270,7 +279,7 @@ impl Controller {
 
     /// What the engine can do right now, for DECIDE.
     pub fn offer(&self) -> Offer<'_> {
-        Offer { spark_btdc: self.now.advance_deg, torque_pct: self.torque_pct(self.facts.map_kpa), late_spark: &self.cal.late_spark, cut_order: &self.cut_order[..self.cal.cylinders as usize] }
+        Offer { spark_btdc: self.now.advance_deg, best_btdc: self.best_btdc(self.facts.map_kpa), torque_pct: self.torque_pct(self.facts.map_kpa), late_spark: &self.cal.late_spark, cut_order: &self.cut_order[..self.cal.cylinders as usize] }
     }
 
     /// Throttle opening, %, that lets in the air for this torque at the present speed.
@@ -291,7 +300,7 @@ impl Controller {
         let lead_ms = (c.inj_end_btdc_deg.at(r.rpm) - c.ivc_btdc_deg) / deg_per_ms + self.now.inj_ms;
         self.model_kpa = Some(model + (estimate - model) / (1.0 + fill_ms));
         // without a throttle signal there is nothing to look ahead with
-        if r.tps_pct.is_none() || self.facts.state != EngineState::Running { return 0.0; }
+        if !c.look_ahead || r.tps_pct.is_none() || self.facts.state != EngineState::Running { return 0.0; }
         (estimate - model) * (1.0 - libm::expf(-lead_ms / fill_ms))
     }
 
@@ -307,12 +316,12 @@ impl Controller {
     }
 
     /// The pulse for cylinder `i`: the demand, corrected for the fuel on its port wall.
-    fn injection(&self, i: usize) -> Pulse { self.pulse(self.film.compensate(i, self.now.fuel_mg, self.cycle_s, self.lead())) }
+    fn injection(&self, i: usize) -> Pulse { self.pulse(self.film.as_ref().map_or(self.now.fuel_mg, |f| f.compensate(i, self.now.fuel_mg, self.cycle_s, self.lead()))) }
 
     /// Cylinder `i` has been given the injection last planned for it.
     pub fn injected(&mut self, i: usize) {
         let mg = self.injection(i).fuel_mg;
-        self.film.injected(i, mg);
+        if let Some(f) = &mut self.film { f.injected(i, mg); }
         let r = &self.facts.readings;
         if let Some(h) = &mut self.heat { h.on_fuel(mg * 1e-3, h.air_c(r.iat_c), r.clt_c); }
     }

@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install
-      - run: cargo check --locked -p lughesen-core -p lughesen-hal -p lughesen-board --target thumbv7em-none-eabihf
+      - run: cargo check --locked -p lughesen-cal -p lughesen-core -p lughesen-hal -p lughesen-board --target thumbv7em-none-eabihf
 
   test:
     name: Tests, ${{ matrix.part }}
@@ -25,7 +25,7 @@ jobs:
       matrix:
         include:
           - part: firmware
-            packages: -p lughesen-core -p lughesen-hal -p lughesen-board
+            packages: -p lughesen-cal -p lughesen-core -p lughesen-hal -p lughesen-board
           - part: engine bench
             packages: -p lughesen-sim
     steps:

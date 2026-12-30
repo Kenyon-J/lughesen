@@ -4,7 +4,7 @@ const LATE: Curve<6> = Curve { x: [0.0, 6.0, 12.0, 18.0, 24.0, 30.0], y: [1.0, 0
 
 fn offer(cylinders: u8) -> Offer<'static> {
     const ORDERS: [[u8; MAX_CYLINDERS]; 9] = [[0, 1, 2, 3, 4, 5, 6, 7]; 9];
-    Offer { spark_btdc: 20.0, torque_pct: 40.0, late_spark: &LATE, cut_order: &ORDERS[cylinders as usize][..cylinders as usize] }
+    Offer { spark_btdc: 20.0, best_btdc: 20.0, torque_pct: 40.0, late_spark: &LATE, cut_order: &ORDERS[cylinders as usize][..cylinders as usize] }
 }
 
 /// The table's spark is 20 deg, and there is air for 40 %, in eight cylinders.
@@ -143,4 +143,16 @@ fn a_deeper_cut_adds_to_a_shallower() {
         let (fewer, more) = (off(k), off(k + 1));
         assert!(fewer & more == fewer && more.count_ones() == k as u32 + 1, "{fewer:b}, {more:b}");
     }
+}
+
+/// Knock holds the spark at 20 degrees where 32 would be best: 12 late already, with 0.95 of the torque.
+#[test]
+fn a_late_spark_costs_more_where_knock_has_made_it_late_already() {
+    let o = Offer { best_btdc: 32.0, ..offer(8) };
+    let ask = |reserve_pct| decide(&o, [(Id(0), Request { wanted_pct: 30.0, reserve_pct, ..Request::NOTHING })]);
+    assert_eq!(ask(0.0).spark_btdc, 20.0);
+    // 30 of the 40 % there are: 0.7125 of the best, 29.25 degrees after the best spark
+    assert!((ask(10.0).spark_btdc - (32.0 - 29.25)).abs() < 0.01, "{}", ask(10.0).spark_btdc);
+    let floor = decide(&o, [(Id(0), Request { air_at_least_pct: 40.0, ..Request::NOTHING })]);
+    assert!((floor.lowest_pct - 40.0 * 0.7 / 0.95).abs() < 1e-3, "no later than the curve goes: {}", floor.lowest_pct);
 }

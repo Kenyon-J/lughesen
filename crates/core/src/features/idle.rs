@@ -3,30 +3,37 @@
 //! Design: docs/firmware/2026-12-29-idle-design.md.
 use super::Feature;
 use crate::{facts::{EngineState, Facts}, request::{Decision, Request}, table::Curve};
+use lughesen_cal::settings;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Settings {
-    /// By coolant temperature.
-    pub target_rpm: Curve<8>,
-    /// Torque expected to hold that speed, by coolant temperature.
-    pub torque_pct: Curve<8>,
-    /// Torque added while cranking, by coolant temperature; it fades over `start_s` once the engine runs.
-    pub start_pct: Curve<8>,
-    pub start_s: f32,
-    pub reserve_pct: f32,
-    /// Percent per rpm too slow; percent per rpm and second; the most the latter may learn.
-    pub p: f32,
-    pub i: f32,
-    pub most_trim_pct: f32,
-    /// Further from the target than this the engine is being driven, and its speed teaches nothing.
-    pub learn_within_rpm: f32,
-    /// Unless the least air has held it above the target for this long: then nobody is driving, and idle asks for too much.
-    pub learn_after_s: f32,
-    /// How long the air takes to follow the throttle at idle.
-    pub lead_s: f32,
-    /// Every stroke gets at least this share of idle's charge, however little torque is wanted; the late spark takes care of
-    /// the rest. With less the cylinders hold mostly exhaust gas, nothing burns, and the unburned fuel floods the ports.
-    pub least_charge: f32,
+settings! {
+    /// Idle speed, held by the electronic throttle and the spark.
+    pub struct Settings in "idle." on Idle {
+        /// By coolant temperature.
+        pub target_rpm: Curve<8> ["rpm", 300.0..=3000.0, by "°C"; tables],
+        /// Torque expected to hold that speed, by coolant temperature.
+        pub torque_pct: Curve<8> ["%", 0.0..=60.0, by "°C"],
+        /// Torque added while cranking, by coolant temperature; it fades over `start_s` once the engine runs.
+        pub start_pct: Curve<8> ["%", 0.0..=60.0, by "°C"],
+        /// How long `start_pct` lasts.
+        pub start_s: f32 ["s", 0.1..=60.0],
+        /// Torque kept ready by a late spark, for a load that comes unannounced.
+        pub reserve_pct: f32 ["%", 0.0..=50.0],
+        /// Torque for each rpm too slow.
+        pub p: f32 ["%/rpm", 0.0..=1.0; expert],
+        /// The same for each second that it lasts.
+        pub i: f32 ["%/(rpm s)", 0.0..=1.0; expert],
+        /// The most that `i` may learn.
+        pub most_trim_pct: f32 ["%", 0.0..=30.0; expert],
+        /// Further from the target than this the engine is being driven, and its speed teaches nothing.
+        pub learn_within_rpm: f32 ["rpm", 0.0..=3000.0; expert],
+        /// Unless the least air has held it above the target for this long: then nobody is driving, and idle asks for too much.
+        pub learn_after_s: f32 ["s", 0.0..=60.0; expert],
+        /// How long the air takes to follow the throttle at idle.
+        pub lead_s: f32 ["s", 0.0..=5.0; expert],
+        /// Every stroke gets at least this share of idle's charge, however little torque is wanted; the late spark takes care of
+        /// the rest. With less the cylinders hold mostly exhaust gas, nothing burns, and the unburned fuel floods the ports.
+        pub least_charge: f32 ["share", 0.0..=1.0; expert],
+    }
 }
 
 /// A speed that will have moved further than this by the time the air arrives teaches nothing: a flare or a stumble does
@@ -43,11 +50,7 @@ pub struct Idle {
 impl Feature for Idle {
     type Settings = Settings;
 
-    fn new(s: Settings) -> Result<Self, &'static str> {
-        let usable = s.target_rpm.valid(300.0, 3000.0) && s.torque_pct.valid(0.0, 60.0) && s.start_pct.valid(0.0, 60.0) && s.start_s > 0.0
-            && [s.reserve_pct, s.p, s.i, s.most_trim_pct, s.learn_within_rpm, s.learn_after_s, s.lead_s, s.least_charge].iter().all(|v| v.is_finite() && *v >= 0.0);
-        if usable { Ok(Idle { s, trim_pct: 0.0, held_up_s: 0.0 }) } else { Err("idle") }
-    }
+    fn new(s: Settings) -> Self { Idle { s, trim_pct: 0.0, held_up_s: 0.0 } }
 
     fn ask(&mut self, facts: &Facts, last: &Decision) -> Request {
         let clt = facts.readings.clt_c;

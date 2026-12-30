@@ -1,0 +1,6 @@
+[package]
+name = "lughesen-cal"
+version = "0.1.0"
+description = "Settings of the Lughesen firmware: declared once, with unit, range and help, next to the code that uses them"
+edition.workspace = true
+license.workspace = true

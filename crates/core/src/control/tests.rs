@@ -1,4 +1,5 @@
 use super::*;
+use lughesen_cal::Group;
 use crate::injector::FuelPressure;
 
 fn curve(x: [f32; 8], y: [f32; 8]) -> Curve<8> { Curve { x, y } }
@@ -26,7 +27,7 @@ pub fn cal() -> Calibration {
             shortest_ms: 0.4, max_duty: 0.75 },
         richest: 0.75,
         inj_end_btdc_deg: Curve { x: core::array::from_fn(|i| 1000.0 * i as f32), y: [400.0; 8] },
-        film: FilmCal { stick: curve(CLT, [0.0; 8]), dry_s: curve(CLT, [1.0; 8]), may_dry_faster: curve(CLT, [3.0; 8]), leanest: 1.05, richest: 0.7, rise_c: 0.0, rise_s: 1.0 }, heat: None, dwell_ms: curve(VOLTS, [6.0, 3.8, 2.8, 2.2, 2.0, 1.8, 1.65, 1.5]),
+        film: Switch::on(FilmCal { stick: curve(CLT, [0.0; 8]), dry_s: curve(CLT, [1.0; 8]), may_dry_faster: curve(CLT, [3.0; 8]), leanest: 1.05, richest: 0.7, rise_c: 0.0, rise_s: 1.0 }), heat: Switch::off(), best_spark: Switch::off(), look_ahead: true, dwell_ms: curve(VOLTS, [6.0, 3.8, 2.8, 2.2, 2.0, 1.8, 1.65, 1.5]),
         crank: curve(CLT, [4.0, 3.0, 2.0, 1.5, 1.3, 1.15, 1.1, 1.05]), after_start: curve(CLT, [0.5, 0.4, 0.3, 0.2, 0.1, 0.05, 0.05, 0.05]),
         after_start_s: 10.0, warm_up: curve(CLT, [1.7, 1.5, 1.35, 1.2, 1.1, 1.03, 1.0, 1.0]),
         run_rpm: 400.0, crank_rpm: 200.0, flood_clear_pct: 90.0,
@@ -52,7 +53,7 @@ fn close(a: f32, b: f32) { assert!((a / b - 1.0).abs() < 1e-3, "{a} against {b}"
 
 #[test]
 fn speed_density_by_hand() {
-    let mut c = Controller::new(cal(), None).unwrap();
+    let mut c = Controller::new(cal(), None);
     let d = hold(&mut c, warm(), 11_000);
     assert_eq!((d.state, d.enrichment, d.advance_deg), (EngineState::Running, 1.0, 20.0));
     close(d.charge_c, 40.0);
@@ -70,7 +71,7 @@ fn speed_density_by_hand() {
 
 #[test]
 fn low_battery_lengthens_dwell_and_pulse() {
-    let mut c = Controller::new(cal(), None).unwrap();
+    let mut c = Controller::new(cal(), None);
     let a = hold(&mut c, warm(), 11_000);
     let b = hold(&mut c, Readings { battery_v: 10.0, ..warm() }, 1);
     close(b.dwell_ms, 2.8);
@@ -81,7 +82,7 @@ fn low_battery_lengthens_dwell_and_pulse() {
 fn fixed_rail_pressure_shortens_the_pulse_in_vacuum() {
     let mut k = cal();
     k.injector.pressure = FuelPressure::Fixed;
-    let mut c = Controller::new(k, None).unwrap();
+    let mut c = Controller::new(k, None);
     let d = hold(&mut c, warm(), 11_000);
     let dp = 3.0 + (101.3 - 50.0) / 100.0;
     close(d.inj_ms, d.fuel_mg / (4.0 * (dp / 3.0f32).sqrt()) + 0.55 + 0.03 * (dp - 3.0));
@@ -89,7 +90,7 @@ fn fixed_rail_pressure_shortens_the_pulse_in_vacuum() {
 
 #[test]
 fn cranking_running_and_back() {
-    let mut c = Controller::new(cal(), None).unwrap();
+    let mut c = Controller::new(cal(), None);
     let at = |rpm| Readings { rpm, clt_c: 20.0, ..warm() };
     let d = hold(&mut c, at(220.0), 100);
     assert_eq!((d.state, d.enrichment), (EngineState::Cranking, 1.5));
@@ -107,7 +108,7 @@ fn cranking_running_and_back() {
 
 #[test]
 fn flood_clear_stops_the_fuel_only_while_cranking() {
-    let mut c = Controller::new(cal(), None).unwrap();
+    let mut c = Controller::new(cal(), None);
     let open = |rpm| Readings { rpm, tps_pct: Some(98.0), ..warm() };
     let d = hold(&mut c, open(220.0), 10);
     assert_eq!((d.inj_ms, d.fuel_mg), (0.0, 0.0));
@@ -117,16 +118,16 @@ fn flood_clear_stops_the_fuel_only_while_cranking() {
 
 #[test]
 fn throttle_stands_in_for_a_lost_manifold_sensor() {
-    let mut c = Controller::new(cal(), None).unwrap();
+    let mut c = Controller::new(cal(), None);
     assert_eq!(hold(&mut c, Readings { map_kpa: None, tps_pct: Some(99.0), ..warm() }, 10).map_kpa, 98.0);
     close(hold(&mut c, Readings { map_kpa: None, tps_pct: None, ..warm() }, 2000).map_kpa, 40.0);
-    let mut c = Controller::new(Calibration { load: LoadSource::Throttle, ..cal() }, None).unwrap();
+    let mut c = Controller::new(Calibration { load: LoadSource::Throttle, ..cal() }, None);
     assert_eq!(hold(&mut c, Readings { tps_pct: Some(99.0), ..warm() }, 10).map_kpa, 98.0);
 }
 
 #[test]
 fn atmospheric_pressure_is_learned_only_at_rest() {
-    let mut c = Controller::new(Calibration { load: LoadSource::Throttle, ..cal() }, None).unwrap();
+    let mut c = Controller::new(Calibration { load: LoadSource::Throttle, ..cal() }, None);
     let rest = Readings { rpm: 0.0, map_kpa: Some(80.0), ..warm() };
     hold(&mut c, rest, 500);
     assert_eq!(hold(&mut c, warm(), 1).map_kpa, 40.0, "not still for long enough");
@@ -136,7 +137,7 @@ fn atmospheric_pressure_is_learned_only_at_rest() {
 
 #[test]
 fn very_small_pulses_are_held_at_the_metering_minimum_and_reported() {
-    let mut c = Controller::new(cal(), None).unwrap();
+    let mut c = Controller::new(cal(), None);
     let d = hold(&mut c, Readings { map_kpa: Some(3.0), ..warm() }, 11_000);
     close(d.inj_ms, 0.55 + 0.4);
     close(d.fuel_mg, 0.4 * 4.0);
@@ -144,19 +145,22 @@ fn very_small_pulses_are_held_at_the_metering_minimum_and_reported() {
 
 #[test]
 fn bad_calibrations_are_refused() {
-    let bad = |f: fn(&mut Calibration)| { let mut k = cal(); f(&mut k); Controller::new(k, None).err() };
+    let bad = |f: fn(&mut Calibration)| { let mut k = cal(); f(&mut k); k.check().err().map(|p| p.setting) };
     assert_eq!(bad(|_| {}), None);
-    assert_eq!(bad(|k| k.ve.z[3][3] = f32::NAN), Some("volumetric efficiency table"));
-    assert_eq!(bad(|k| k.lambda.z[0][0] = 0.0), Some("lambda table"));
-    assert_eq!(bad(|k| k.advance.x[4] = 0.0), Some("advance table"));
-    assert_eq!(bad(|k| k.injector.flow_mg_ms = 0.0), Some("injector"));
-    assert_eq!(bad(|k| k.banks[1] = 2), Some("cylinder banks"));
-    assert_eq!(bad(|k| k.cylinders = 9), Some("engine size or fuel"));
-    assert_eq!(bad(|k| k.full_kpa = 0.0), Some("pressure of full torque"));
-    assert_eq!(bad(|k| k.inj_end_btdc_deg.y[7] = 100.0), Some("end of injection"));
-    assert_eq!(bad(|k| k.richest = 0.4), Some("richest mixture"));
-    assert_eq!(bad(|k| k.heat = Some(HeatCal { injector_pace: 0.0, ..crate::heat::tests::cal() })), Some("heat after a stand"));
-    assert_eq!(bad(|k| k.crank_rpm = 500.0), Some("cranking speeds"));
+    assert_eq!(bad(|k| k.ve.z[3][3] = f32::NAN), Some("ve"));
+    assert_eq!(bad(|k| k.lambda.z[0][0] = 0.0), Some("lambda"));
+    assert_eq!(bad(|k| k.advance.x[4] = 0.0), Some("advance"));
+    assert_eq!(bad(|k| k.injector.flow_mg_ms = 0.0), Some("injector.flow_mg_ms"));
+    assert_eq!(bad(|k| k.banks[1] = 2), Some("banks"));
+    assert_eq!(bad(|k| k.cylinders = 9), Some("cylinders"));
+    assert_eq!(bad(|k| k.full_kpa = 0.0), Some("full_kpa"));
+    assert_eq!(bad(|k| k.inj_end_btdc_deg.y[7] = 100.0), Some("inj_end_btdc_deg"));
+    assert_eq!(bad(|k| k.richest = 0.4), Some("richest"));
+    assert_eq!(bad(|k| k.heat = Switch::on(HeatCal { injector_pace: 0.0, ..crate::heat::tests::cal() })), Some("heat.injector_pace"));
+    assert_eq!(bad(|k| k.crank_rpm = 500.0), Some("run_rpm"));
+    assert_eq!(bad(|k| k.late_spark.y[0] = 0.99), Some("late_spark"));
+    assert_eq!(bad(|k| k.late_spark.y[4] = 0.95), Some("late_spark"));
+    assert_eq!(bad(|k| k.late_spark.y[5] = 0.0), Some("late_spark"));
 }
 
 /// Throttle snapped open against a manifold that fills with its own lag: the fuel must fit the air that is there when the
@@ -164,7 +168,7 @@ fn bad_calibrations_are_refused() {
 #[test]
 fn an_opening_throttle_is_fuelled_for_the_air_to_come() {
     let k = cal();
-    let mut c = Controller::new(k, None).unwrap();
+    let mut c = Controller::new(k, None);
     let fill_ms = 2.0 / (0.8 * 0.5 * 4.0 * 2000.0 / 120.0) * 1e3;
     let steady = |tps: f32| k.map_estimate.at(2000.0, tps);
     let mut p = steady(80.0);
@@ -188,8 +192,8 @@ fn an_opening_throttle_is_fuelled_for_the_air_to_come() {
 #[test]
 fn a_dry_wall_is_wetted_first() {
     let mut k = cal();
-    k.film.stick = curve(CLT, [0.5; 8]);
-    let mut c = Controller::new(k, None).unwrap();
+    k.film.with.stick = curve(CLT, [0.5; 8]);
+    let mut c = Controller::new(k, None);
     let want = hold(&mut c, warm(), 11_000).fuel_mg;
     let first = plan(&c, 1).fuel_mg.unwrap();
     assert!(first > 1.8 * want, "{first} for {want}");
@@ -201,7 +205,7 @@ fn a_dry_wall_is_wetted_first() {
 
 #[test]
 fn the_injector_gets_time_to_close_and_tiny_pulses_are_left_out() {
-    let mut c = Controller::new(cal(), None).unwrap();
+    let mut c = Controller::new(cal(), None);
     let r = Readings { map_kpa: Some(100.0), rpm: 7500.0, clt_c: -40.0, ..warm() };
     let d = hold(&mut c, r, 1);
     // 16 ms cycle
@@ -216,8 +220,8 @@ fn the_injector_gets_time_to_close_and_tiny_pulses_are_left_out() {
 #[test]
 fn wet_walls_are_known_for_the_air_they_need() {
     let mut film = cal();
-    (film.film.stick, film.film.dry_s) = (curve(CLT, [0.8; 8]), curve(CLT, [5.0; 8]));
-    let mut c = Controller::new(film, None).unwrap();
+    (film.film.with.stick, film.film.with.dry_s) = (curve(CLT, [0.8; 8]), curve(CLT, [5.0; 8]));
+    let mut c = Controller::new(film, None);
     let run = |c: &mut Controller, kpa: f32, cycles: u32| for _ in 0..cycles {
         hold(c, Readings { map_kpa: Some(kpa), ..warm() }, 60);
         for i in 0..4 { c.injected(i); }
@@ -237,7 +241,7 @@ fn wet_walls_are_known_for_the_air_they_need() {
 fn fuel_that_can_be_left_out_asks_for_no_air() {
     let mut k = cal();
     k.injector.shortest_ms = 4.0;
-    let mut c = Controller::new(k, None).unwrap();
+    let mut c = Controller::new(k, None);
     hold(&mut c, warm(), 11_000);
     assert_eq!(c.facts.burnable_pct, 0.0);
 }
@@ -245,7 +249,7 @@ fn fuel_that_can_be_left_out_asks_for_no_air() {
 /// The manifold takes its time to fill, with a sensor or without.
 #[test]
 fn the_stand_in_for_the_manifold_sensor_fills_like_a_manifold() {
-    let mut c = Controller::new(cal(), None).unwrap();
+    let mut c = Controller::new(cal(), None);
     let blind = Readings { map_kpa: None, ..warm() };
     close(hold(&mut c, blind, 1000).map_kpa, 40.0);
     let open = Readings { tps_pct: Some(99.0), ..blind };
@@ -256,7 +260,7 @@ fn the_stand_in_for_the_manifold_sensor_fills_like_a_manifold() {
 
 #[test]
 fn the_trend_of_the_speed_is_known_but_a_start_is_no_trend() {
-    let mut c = Controller::new(cal(), None).unwrap();
+    let mut c = Controller::new(cal(), None);
     hold(&mut c, Readings { rpm: 200.0, ..warm() }, 1000);
     hold(&mut c, Readings { rpm: 0.0, ..warm() }, 10);
     hold(&mut c, Readings { rpm: 800.0, ..warm() }, 1);
@@ -268,7 +272,7 @@ fn the_trend_of_the_speed_is_known_but_a_start_is_no_trend() {
 /// What is on the port walls still comes in and must burn.
 #[test]
 fn without_fuel_the_sparks_go_on() {
-    let mut c = Controller::new(cal(), None).unwrap();
+    let mut c = Controller::new(cal(), None);
     hold(&mut c, warm(), 100);
     let (with, without) = (plan(&c, 0), c.plan(0, 20.0, false, 1_000_000));
     assert!(with.inj_ticks > 0 && with.fuel_mg.is_some());
@@ -277,9 +281,9 @@ fn without_fuel_the_sparks_go_on() {
 
 #[test]
 fn a_hot_restart_believes_neither_the_sensor_nor_the_injectors() {
-    let hot = Calibration { heat: Some(crate::heat::tests::cal()), ..cal() };
+    let hot = Calibration { heat: Switch::on(crate::heat::tests::cal()), ..cal() };
     let kept = AtShutOff { air_c: 25.0, sensor_c: 25.0, injector_c: 48.4, clock_s: None };
-    let first = |cal, kept, iat_c| { let mut c = Controller::new(cal, kept).unwrap(); let d = hold(&mut c, Readings { clt_c: 90.0, iat_c, ..warm() }, 1); (d, c.at_shut_off()) };
+    let first = |cal, kept, iat_c| { let mut c = Controller::new(cal, kept); let d = hold(&mut c, Readings { clt_c: 90.0, iat_c, ..warm() }, 1); (d, c.at_shut_off()) };
     let (cool, _) = first(hot, Some(kept), 25.0);
     let (soaked, held) = first(hot, Some(kept), 70.0);
     // the same air, the same fuel in the cylinder, and a longer pulse to get it there
@@ -295,7 +299,7 @@ fn a_hot_restart_believes_neither_the_sensor_nor_the_injectors() {
 
 #[test]
 fn an_engine_that_stops_is_remembered() {
-    let mut c = Controller::new(Calibration { heat: Some(crate::heat::tests::cal()), ..cal() }, None).unwrap();
+    let mut c = Controller::new(Calibration { heat: Switch::on(crate::heat::tests::cal()), ..cal() }, None);
     hold(&mut c, warm(), 10);
     hold(&mut c, Readings { rpm: 0.0, ..warm() }, 1);
     let kept = c.at_shut_off().unwrap();
@@ -310,7 +314,7 @@ fn an_engine_that_stops_is_remembered() {
 #[test]
 fn the_heat_of_a_stand_leaves_as_the_engine_runs() {
     let kept = AtShutOff { air_c: 25.0, sensor_c: 25.0, injector_c: 48.4, clock_s: None };
-    let mut c = Controller::new(Calibration { heat: Some(crate::heat::tests::cal()), ..cal() }, Some(kept)).unwrap();
+    let mut c = Controller::new(Calibration { heat: Switch::on(crate::heat::tests::cal()), ..cal() }, Some(kept));
     let r = Readings { iat_c: 70.0, ..warm() };
     let (first, later) = (hold(&mut c, r, 1), hold(&mut c, r, 10_000));
     assert!(later.charge_c > first.charge_c + 1.0, "the sensor is believed again, bit by bit");
@@ -323,16 +327,16 @@ fn the_heat_of_a_stand_leaves_as_the_engine_runs() {
 /// The clock is read at both ends of the stand, and the pump runs while the engine turns.
 #[test]
 fn a_stand_is_timed_and_a_return_line_cools() {
-    let with = |return_s| Calibration { heat: Some(HeatCal { return_s, ..crate::heat::tests::cal() }), ..cal() };
+    let with = |return_s| Calibration { heat: Switch::on(HeatCal { return_s, ..crate::heat::tests::cal() }), ..cal() };
     let at = |s, rpm| Readings { clock_s: Some(s), rpm, clt_c: 90.0, ..warm() };
     let ms = |c: &Controller| c.pulse(10.0).ms;
-    let mut c = Controller::new(with(None), None).unwrap();
+    let mut c = Controller::new(with(None), None);
     hold(&mut c, at(100, 2000.0), 10);
     let usual = ms(&c);
     hold(&mut c, at(100, 0.0), 1);
     assert_eq!(c.at_shut_off().unwrap().clock_s, Some(100));
     hold(&mut c, at(1900, 0.0), 10);
-    let mut cooled = Controller::new(with(Some(5.0)), c.at_shut_off()).unwrap();
+    let mut cooled = Controller::new(with(Some(5.0)), c.at_shut_off());
     for c in [&mut c, &mut cooled] { hold(c, at(1900, 2000.0), 1); }
     let hot = ms(&c);
     // the air sensor has not moved at all, and still half an hour is half an hour
@@ -345,7 +349,7 @@ fn a_stand_is_timed_and_a_return_line_cools() {
 #[test]
 fn the_air_pressure_is_followed_while_the_engine_runs() {
     let run = |baro_kpa, ms| {
-        let mut c = Controller::new(cal(), None).unwrap();
+        let mut c = Controller::new(cal(), None);
         hold(&mut c, Readings { rpm: 0.0, map_kpa: Some(101.0), baro_kpa: Some(101.0), ..warm() }, 1500);
         hold(&mut c, Readings { baro_kpa, ..warm() }, ms);
         c.baro_kpa
@@ -354,7 +358,7 @@ fn the_air_pressure_is_followed_while_the_engine_runs() {
     assert!(run(Some(80.0), 20) > 100.0, "but not in a blink");
     assert_eq!((run(None, 8000), run(Some(10.0), 8000)), (101.0, 101.0));
     // at key-on at once, before anything has stood for long
-    let mut c = Controller::new(cal(), None).unwrap();
+    let mut c = Controller::new(cal(), None);
     hold(&mut c, Readings { rpm: 0.0, baro_kpa: Some(75.0), ..warm() }, 1);
     assert_eq!(c.baro_kpa, 75.0);
 }
@@ -365,7 +369,7 @@ fn the_end_of_injection_goes_by_the_speed() {
     let k = cal();
     let mut inj_end_btdc_deg = k.inj_end_btdc_deg;
     inj_end_btdc_deg.y[4..].fill(500.0);
-    let mut c = Controller::new(Calibration { inj_end_btdc_deg, ..k }, None).unwrap();
+    let mut c = Controller::new(Calibration { inj_end_btdc_deg, ..k }, None);
     let mut end = |rpm| { hold(&mut c, Readings { rpm, ..warm() }, 1); (plan(&c, 0).inj_end_btdc_deg, c.lead()) };
     assert_eq!((end(2000.0), end(3500.0).0, end(5000.0)), ((400.0, 280.0 / 720.0), 450.0, (500.0, 380.0 / 720.0)));
 }
@@ -376,7 +380,7 @@ fn the_end_of_injection_goes_by_the_speed() {
 fn full_torque_may_need_more_than_the_air_pressure() {
     let mut map_estimate = flat(500.0, 600.0, 0.0, 9.0, 40.0);
     map_estimate.z[11] = [200.0; 12];
-    let mut c = Controller::new(Calibration { full_kpa: 200.0, map_estimate, ..cal() }, None).unwrap();
+    let mut c = Controller::new(Calibration { full_kpa: 200.0, map_estimate, ..cal() }, None);
     hold(&mut c, warm(), 100);
     close(c.torque_pct(100.0), 50.0);
     assert!(c.throttle_pct(99.0) > 97.0);
@@ -389,7 +393,7 @@ fn full_torque_may_need_more_than_the_air_pressure() {
 #[test]
 fn two_pressure_sensors_that_differ_are_made_to_agree() {
     let run = |map, up| {
-        let mut c = Controller::new(cal(), None).unwrap();
+        let mut c = Controller::new(cal(), None);
         hold(&mut c, Readings { rpm: 0.0, map_kpa: Some(map), baro_kpa: Some(100.0), ..warm() }, 1500);
         let at_rest = c.baro_kpa;
         hold(&mut c, Readings { baro_kpa: Some(up), ..warm() }, 9000);
@@ -405,7 +409,7 @@ fn two_pressure_sensors_that_differ_are_made_to_agree() {
 #[test]
 fn a_cranked_manifold_is_not_the_air_pressure() {
     for baro_kpa in [None, Some(101.0)] {
-        let mut c = Controller::new(cal(), None).unwrap();
+        let mut c = Controller::new(cal(), None);
         let rest = Readings { rpm: 0.0, map_kpa: Some(99.0), baro_kpa, ..warm() };
         hold(&mut c, rest, 1200);
         hold(&mut c, Readings { turning: true, map_kpa: Some(96.5), ..rest }, 2000);
@@ -414,4 +418,52 @@ fn a_cranked_manifold_is_not_the_air_pressure() {
         hold(&mut c, Readings { map_kpa: Some(96.5), ..rest }, 900);
         close(c.baro_kpa, 99.0);
     }
+}
+
+/// Where knock holds the spark back, the engine gives less than the air could, and loses more by a still later spark.
+#[test]
+fn torque_is_reckoned_from_the_best_spark() {
+    let best = |deg: f32| Switch::on(BestSpark { btdc: Table { z: core::array::from_fn(|j| [if j > 10 { deg } else { 20.0 }; 16]), ..cal().advance } });
+    let at = |best_spark, kpa| {
+        let mut c = Controller::new(Calibration { best_spark, full_kpa: 95.0, ..cal() }, None);
+        hold(&mut c, Readings { map_kpa: Some(kpa), ..warm() }, 11_000);
+        (c.offer().best_btdc, c.torque_pct(kpa))
+    };
+    let (none, as_table, early) = (at(Switch::off(), 50.0), at(best(20.0), 50.0), at(best(32.0), 50.0));
+    assert_eq!((none, as_table), ((20.0, none.1), none), "off is the same as a copy of the spark table");
+    // full torque is what there is at 12 degrees late: 0.95 of the best
+    assert_eq!(early.0, 20.0);
+    close(early.1, none.1 / 0.95);
+    let full = at(best(32.0), 95.0);
+    assert_eq!(full.0, 32.0);
+    close(full.1, 100.0);
+    assert_eq!(at(best(5.0), 95.0).0, 20.0, "best is never later than the spark that is used");
+}
+
+/// To map an engine, or to find out which model is wrong, each can be taken out of the way.
+#[test]
+fn every_model_can_be_switched_off() {
+    let mut k = cal();
+    k.film.with.stick = curve(CLT, [0.5; 8]);
+    let fuel = |k: Calibration| {
+        let mut c = Controller::new(k, None);
+        hold(&mut c, warm(), 100);
+        c.injected(0);
+        let burnable = c.judge(&warm()).burnable_pct;
+        (c.injection(0).fuel_mg / c.now.fuel_mg, burnable)
+    };
+    assert!(fuel(k).0 > 1.2 && fuel(k).1 > 0.0);
+    k.film.on = false;
+    assert_eq!(fuel(k), (1.0, 0.0));
+
+    let ahead = |look_ahead| {
+        let mut c = Controller::new(Calibration { look_ahead, ..cal() }, None);
+        hold(&mut c, Readings { tps_pct: Some(5.0), ..warm() }, 2000);
+        hold(&mut c, Readings { tps_pct: Some(99.0), ..warm() }, 5).map_kpa
+    };
+    assert!(ahead(true) > 55.0);
+    assert_eq!(ahead(false), 50.0);
+    // the model behind it still stands in for a lost sensor
+    let mut c = Controller::new(Calibration { look_ahead: false, ..cal() }, None);
+    close(hold(&mut c, Readings { map_kpa: None, tps_pct: Some(99.0), ..warm() }, 10).map_kpa, 98.0);
 }

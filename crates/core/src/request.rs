@@ -21,6 +21,11 @@ pub struct Request {
     pub cut: f32,
 }
 
+impl Offer<'_> {
+    /// Share of the best torque that the table's spark gives.
+    fn table_share(&self) -> f32 { self.late_spark.at(self.best_btdc - self.spark_btdc) }
+}
+
 impl Request {
     pub const NOTHING: Request = Request { wanted_pct: 0.0, at_least_pct: 0.0, reserve_pct: 0.0, air_at_least_pct: 0.0, latest_spark_btdc: f32::INFINITY, cut: 0.0 };
 }
@@ -34,9 +39,11 @@ pub struct Id(pub u8);
 pub struct Offer<'a> {
     /// The table's spark: best torque, or as near to it as knock allows.
     pub spark_btdc: f32,
-    /// Torque with that spark.
+    /// The spark of best torque: that one, or earlier.
+    pub best_btdc: f32,
+    /// Torque with the table's spark.
     pub torque_pct: f32,
-    /// Share of that torque left, by degrees later than the table's spark. Falls from 1.
+    /// Share of the best torque left, by degrees later than the spark that gives it. Falls from 1.
     pub late_spark: &'a Curve<6>,
     /// The firing positions, in the order in which a cut takes them: [`cut_order`].
     pub cut_order: &'a [u8],
@@ -78,7 +85,7 @@ pub fn decide(offer: &Offer, requests: impl IntoIterator<Item = (Id, Request)>) 
         reserve = reserve.max(r.reserve_pct);
     }
     let torque = if wanted.value > at_least.value { wanted } else { at_least };
-    let latest_share = offer.late_spark.y[offer.late_spark.y.len() - 1];
+    let latest_share = offer.late_spark.y[offer.late_spark.y.len() - 1] / offer.table_share();
     let lowest_pct = at_least.value.max(air.value * latest_share);
     let enough = torque.value + reserve;
     if air.value <= enough { air = Bid::none(enough); }
@@ -120,8 +127,8 @@ pub fn cut_order(banks: &[u8; MAX_CYLINDERS], cylinders: u8) -> [u8; MAX_CYLINDE
 fn spark_for(offer: &Offer, torque_pct: f32, spare_pct: f32) -> f32 {
     if spare_pct <= 0.0 || torque_pct >= offer.torque_pct { return offer.spark_btdc; }
     let late = offer.late_spark;
-    let share = torque_pct / offer.torque_pct;
-    offer.spark_btdc - crate::table::solve(|deg| -late.at(deg), -share, late.x[0], late.x[late.x.len() - 1])
+    let share = torque_pct / offer.torque_pct * offer.table_share();
+    offer.best_btdc - crate::table::solve(|deg| -late.at(deg), -share, late.x[0], late.x[late.x.len() - 1])
 }
 
 /// The best offer so far in one row of the table, and whose it is.

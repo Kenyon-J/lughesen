@@ -1,32 +1,43 @@
 //! The injector: how long to open it for a mass of fuel. Short pulses flow more than their share, so open time is a curve.
 //! Design: docs/firmware/2026-12-30-injector-design.md.
 use crate::table::{Curve, Table};
+use lughesen_cal::{choice, settings};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FuelPressure {
+    #[default]
     /// Regulator referenced to the manifold: constant pressure across the injector.
     ManifoldReferenced,
     /// Constant above atmosphere: the pressure across the injector rises with vacuum.
     Fixed,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Injector {
-    /// Pressure across the injector at which it was measured.
-    pub ref_bar: f32,
-    /// Rail pressure: above the manifold or above atmosphere, by `pressure`.
-    pub rail_bar: f32,
-    pub pressure: FuelPressure,
-    /// Open time (ms, beyond the dead time) by fuel (mg) at `ref_bar`. From 0 at 0.
-    pub open_ms: Curve<6>,
-    /// Flow beyond the end of that curve, at `ref_bar`.
-    pub flow_mg_ms: f32,
-    /// Dead time, ms, by battery voltage and by the pressure across the injector, bar.
-    pub dead_ms: Table<8, 4>,
-    /// Shortest open time asked for. Shorter pulses vary too much from one to the next.
-    pub shortest_ms: f32,
-    /// Longest pulse, as a share of the engine cycle: the injector must have time to close.
-    pub max_duty: f32,
+choice!(FuelPressure { ManifoldReferenced = "above the manifold's", Fixed = "above the air's" });
+
+settings! {
+    /// The injectors, by their data sheet or a flow bench.
+    pub struct Injector in "injector." on Injectors {
+        /// Pressure across the injector at which it was measured.
+        pub ref_bar: f32 ["bar", 0.5..=20.0; setup],
+        /// Rail pressure: above the manifold or above atmosphere, by `pressure`.
+        pub rail_bar: f32 ["bar", 0.5..=20.0; setup],
+        /// What the regulator keeps the rail pressure constant to.
+        pub pressure: FuelPressure ["", 0.0..=1.0; setup],
+        /// Open time beyond the dead time, by fuel, at `ref_bar`. From 0 at 0.
+        pub open_ms: Curve<6> ["ms", 0.0..=100.0, by "mg"; setup],
+        /// Flow beyond the end of that curve, at `ref_bar`.
+        pub flow_mg_ms: f32 ["mg/ms", 0.1..=200.0; setup],
+        /// Dead time by battery voltage and by the pressure across the injector.
+        pub dead_ms: Table<8, 4> ["ms", 0.0..=20.0, by "V", "bar"; setup],
+        /// Shortest open time asked for. Shorter pulses vary too much from one to the next.
+        pub shortest_ms: f32 ["ms", 0.0..=5.0; expert],
+        /// Longest pulse, as a share of the engine cycle: the injector must have time to close.
+        pub max_duty: f32 ["share", 0.05..=0.95; expert],
+    }
+    rules(s) {
+        (s.open_ms.x[0], s.open_ms.y[0]) == (0.0, 0.0) => "injector.open_ms" is "does not begin at 0",
+        s.open_ms.y.windows(2).all(|w| w[0] < w[1]) => "injector.open_ms" is "does not rise",
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -38,12 +49,6 @@ pub struct Pulse {
 }
 
 impl Injector {
-    pub fn usable(&self) -> bool {
-        let rises = self.open_ms.y.windows(2).all(|w| w[0] < w[1]);
-        self.ref_bar > 0.0 && self.rail_bar > 0.0 && self.flow_mg_ms > 0.0 && self.shortest_ms >= 0.0 && self.max_duty > 0.0 && self.max_duty < 1.0
-            && self.open_ms.valid(0.0, 100.0) && (self.open_ms.x[0], self.open_ms.y[0]) == (0.0, 0.0) && rises && self.dead_ms.valid(0.0, 20.0)
-    }
-
     /// Pressure across the injector, bar.
     pub fn across_bar(&self, map_kpa: f32, baro_kpa: f32) -> f32 {
         match self.pressure {
@@ -85,6 +90,7 @@ impl Injector {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use lughesen_cal::Group;
 
     /// Ford's M-9593-M39, from its data sheet: 6.145 mg/ms up to 6.922 mg, 5.050 beyond; at least 0.696 ms.
     fn m39() -> Injector {
@@ -145,10 +151,10 @@ pub(crate) mod tests {
     #[test]
     fn refuses_what_cannot_be_an_injector() {
         let i = m39();
-        assert!(i.usable());
+        assert!(i.check().is_ok());
         let bad: [fn(&mut Injector); 9] = [|i| i.flow_mg_ms = 0.0, |i| i.ref_bar = 0.0, |i| i.rail_bar = f32::NAN, |i| i.shortest_ms = -0.1, |i| i.max_duty = 1.0,
             |i| i.open_ms.y[0] = 0.1, |i| i.open_ms.y[3] = i.open_ms.y[2], |i| i.open_ms.x[1] = 0.0, |i| i.dead_ms.z[0][0] = -1.0];
-        for (n, f) in bad.into_iter().enumerate() { let mut b = i; f(&mut b); assert!(!b.usable(), "number {n}"); }
+        for (n, f) in bad.into_iter().enumerate() { let mut b = i; f(&mut b); assert!(b.check().is_err(), "number {n}"); }
     }
 
     /// Never longer than its share of the cycle, however short that leaves it: an injector that cannot close would pour.

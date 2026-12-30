@@ -41,8 +41,7 @@ impl<const N: usize> Curve<N> {
         self.y[i] + f * (self.y[i + 1] - self.y[i])
     }
 
-    /// The axis rises strictly and every value lies in `lo..=hi`.
-    pub fn valid(&self, lo: f32, hi: f32) -> bool { rising(&self.x) && self.y.iter().all(|v| (lo..=hi).contains(v)) }
+    pub fn rises(&self) -> bool { rising(&self.x) }
 }
 
 /// `z[row][column]`, rows along `y`, columns along `x`.
@@ -61,10 +60,15 @@ impl<const X: usize, const Y: usize> Table<X, Y> {
         a + g * (b - a)
     }
 
-    /// Both axes rise strictly and every value lies in `lo..=hi`.
-    pub fn valid(&self, lo: f32, hi: f32) -> bool {
-        rising(&self.x) && rising(&self.y) && self.z.iter().flatten().all(|v| (lo..=hi).contains(v))
-    }
+    pub fn rises(&self) -> bool { rising(&self.x) && rising(&self.y) }
+}
+
+impl<const N: usize> Default for Curve<N> {
+    fn default() -> Self { Curve { x: [0.0; N], y: [0.0; N] } }
+}
+
+impl<const X: usize, const Y: usize> Default for Table<X, Y> {
+    fn default() -> Self { Table { x: [0.0; X], y: [0.0; Y], z: [[0.0; X]; Y] } }
 }
 
 #[cfg(test)]
@@ -94,13 +98,10 @@ mod tests {
     }
 
     #[test]
-    fn bad_axes_and_values_are_refused() {
+    fn an_axis_rises_strictly() {
         let c = Curve { x: [0.0, 1.0], y: [1.0, 2.0] };
-        assert!(c.valid(0.0, 2.0) && !c.valid(0.0, 1.5));
-        assert!(!Curve { x: [1.0, 1.0], ..c }.valid(0.0, 9.0));
-        assert!(!Curve { x: [0.0, f32::NAN], ..c }.valid(0.0, 9.0));
-        assert!(!Curve { y: [0.0, f32::NAN], ..c }.valid(0.0, 9.0));
+        assert!(c.rises() && !Curve { x: [1.0, 1.0], ..c }.rises() && !Curve { x: [0.0, f32::NAN], ..c }.rises());
         let t = Table { x: [0.0, 1.0], y: [0.0, 1.0], z: [[0.0; 2]; 2] };
-        assert!(t.valid(0.0, 1.0) && !Table { y: [2.0, 1.0], ..t }.valid(0.0, 1.0));
+        assert!(t.rises() && !Table { y: [2.0, 1.0], ..t }.rises() && !Table { x: [2.0, 1.0], ..t }.rises());
     }
 }

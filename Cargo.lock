@@ -78,10 +78,15 @@ name = "lughesen-board"
 version = "0.1.0"
 
 [[package]]
+name = "lughesen-cal"
+version = "0.1.0"
+
+[[package]]
 name = "lughesen-core"
 version = "0.1.0"
 dependencies = [
  "libm",
+ "lughesen-cal",
  "lughesen-hal",
 ]
 

@@ -209,7 +209,7 @@ Four more changed shape, or came in, before the settings freeze:
 
 **Checked and left as they are:**
 
-* **`late_spark` stays one curve.** On the bench, 15° and 25° later than the best spark leave 93–98 % and 82–90 % of the work of the charge, on three engines, at 900 to 5500 rpm, at part throttle and full. So
+* **`late_spark` stays one curve,** but is now reckoned from the spark of best torque, which has a table of its own ([settings](2026-12-30-settings-design.md#4-the-spark-of-best-torque)). On the bench, 15° and 25° later than the best spark leave 93–98 % and 82–90 % of the work of the charge, on three engines, at 900 to 5500 rpm, at part throttle and full. So
   one curve is within some 5 % everywhere. This is the bench's burn model, not a measured engine.
 * **Boost** needs no other shape. The tables have their own pressure axes, the map estimate goes to 500 kPa, and torque in % is a share of `full_kpa`. Boost *control* and its limits would be a new feature with new settings.
 * **Battery dips while cranking.** The dead time of a pulse is reckoned with the battery as it is just before. With the battery swinging by 1 V either way at each compression (the bench otherwise has none), cranking pulses were

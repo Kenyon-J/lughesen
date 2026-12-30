@@ -2,6 +2,7 @@
 //! there, and into the injectors, where the fuel boils and less of it gets through.
 //! Design: docs/firmware/2026-12-30-hot-restart-design.md.
 use crate::table::Curve;
+use lughesen_cal::settings;
 
 /// What to remember when the engine is shut off.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -14,30 +15,28 @@ pub struct AtShutOff {
     pub clock_s: Option<u32>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct HeatCal {
-    /// With the coolant colder than this at a start, whatever heat there was has gone.
-    pub hot_from_c: f32,
-    /// Injectors of a running engine are this far from the air's temperature towards the coolant's.
-    pub coolant_share: f32,
-    /// Standing, the injectors come all but a third of the way to the coolant's temperature in this time.
-    pub injector_stand_s: f32,
-    /// For when no clock can tell how long that was: how fast they do so against the air sensor.
-    pub injector_pace: f32,
-    /// Air that must pass to take away all but a third of the sensor's extra heat, and fuel for the injectors', g.
-    pub sensor_air_g: f32,
-    pub injector_fuel_g: f32,
-    /// With a return line the pump sends far more past the injectors than they inject: the seconds in which that does it. None: no
-    /// return line.
-    pub return_s: Option<f32>,
-    /// Fuel through an injector by its temperature, against cold.
-    pub flow: Curve<6>,
-}
-
-impl HeatCal {
-    pub fn usable(&self) -> bool {
-        (0.0..=1.0).contains(&self.coolant_share) && self.hot_from_c.is_finite() && self.flow.valid(0.2, 1.2)
-            && [self.injector_stand_s, self.injector_pace, self.return_s.unwrap_or(1.0), self.sensor_air_g, self.injector_fuel_g].iter().all(|v| v.is_finite() && *v > 0.0)
+settings! {
+    /// Hot restarts: longer pulses while the fuel boils in the injectors, and an air sensor that is not believed until it has
+    /// cooled down.
+    pub struct HeatCal in "heat." on HotRestart {
+        /// With the coolant colder than this at a start, whatever heat there was has gone.
+        pub hot_from_c: f32 ["°C", -40.0..=120.0; expert],
+        /// Injectors of a running engine are this far from the air's temperature towards the coolant's.
+        pub coolant_share: f32 ["share", 0.0..=1.0; expert],
+        /// Standing, the injectors come all but a third of the way to the coolant's temperature in this time.
+        pub injector_stand_s: f32 ["s", 10.0..=36000.0; expert],
+        /// For when no clock can tell how long that was: how fast they do so against the air sensor.
+        pub injector_pace: f32 ["x", 0.02..=10.0; expert],
+        /// Air that must pass to take away all but a third of the sensor's extra heat.
+        pub sensor_air_g: f32 ["g", 0.1..=100000.0; expert],
+        /// Fuel that must pass to take away all but a third of the injectors'.
+        pub injector_fuel_g: f32 ["g", 0.01..=1000.0; expert],
+        /// With a return line the pump sends far more past the injectors than they inject: the seconds in which that does it. 0: no
+        /// return line.
+        pub return_s: Option<f32> ["s", 1.0..=600.0; expert],
+        /// Fuel through an injector by its temperature, against cold. At 0.4 the pulse is two and a half times as long: no more than
+        /// that, whatever the sensors say.
+        pub flow: Curve<6> ["share", 0.4..=1.2, by "°C"; expert],
     }
 }
 
@@ -108,6 +107,7 @@ impl Heat {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use lughesen_cal::Group;
 
     pub fn cal() -> HeatCal {
         HeatCal { hot_from_c: 60.0, coolant_share: 0.36, injector_stand_s: 1200.0, return_s: None, injector_pace: 0.45, sensor_air_g: 300.0, injector_fuel_g: 90.0,
@@ -222,8 +222,8 @@ pub(crate) mod tests {
 
     #[test]
     fn refuses_settings_that_make_no_sense() {
-        assert!(cal().usable());
+        assert!(cal().check().is_ok());
         for c in [HeatCal { coolant_share: 1.2, ..cal() }, HeatCal { injector_pace: 0.0, ..cal() }, HeatCal { injector_stand_s: 0.0, ..cal() }, HeatCal { return_s: Some(0.0), ..cal() }, HeatCal { sensor_air_g: f32::NAN, ..cal() },
-            HeatCal { injector_fuel_g: 0.0, ..cal() }, HeatCal { flow: Curve { y: [0.0; 6], ..cal().flow }, ..cal() }] { assert!(!c.usable(), "{c:?}"); }
+            HeatCal { injector_fuel_g: 0.0, ..cal() }, HeatCal { flow: Curve { y: [0.0; 6], ..cal().flow }, ..cal() }] { assert!(c.check().is_err(), "{c:?}"); }
     }
 }

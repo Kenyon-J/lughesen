@@ -111,7 +111,7 @@ expect_running = true
     let target = Cell::new(0.0);
     let order = RefCell::new(vec![]);
     let s = run_one(&c, base, &out, &|b: &Board, p: &PlantInfo| {
-        let speeds: Curve<8> = p.tune.as_ref().unwrap().features.idle.expect("idle control in the base tune").target_rpm;
+        let speeds: Curve<8> = p.tune.as_ref().unwrap().settings.features.idle.get().expect("idle control in the base tune").target_rpm;
         order.replace(p.firing_order.clone());
         target.set(speeds.at(clt as f32) as f64);
         StubFirmware::new({ let mut sc = StubConfig::for_plant(p); c.stub.apply(&mut sc); sc }, b)

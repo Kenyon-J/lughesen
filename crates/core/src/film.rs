@@ -2,29 +2,28 @@
 //! charge, and so how much to inject to get a wanted mass into the cylinder. The inverse of the two-parameter film model of
 //! Aquino (SAE 810494). Design: docs/firmware/2026-12-29-fuel-film-design.md.
 use crate::{scheduler::MAX_CYLINDERS, table::Curve};
+use lughesen_cal::settings;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct FilmCal {
-    /// Share of an injection that sticks to the wall, by wall temperature (degC). 0 everywhere: no compensation.
-    pub stick: Curve<8>,
-    /// Time constant of its evaporation, s.
-    pub dry_s: Curve<8>,
-    /// The walls may dry this many times faster than `dry_s` says, by wall temperature. Even then a charge gets no leaner than
-    /// `leanest`, unless that breaks the limit below. Little doubt for a cold wall: most of what is added in doubt sticks, and
-    /// keeps it wet.
-    pub may_dry_faster: Curve<8>,
-    pub leanest: f32,
-    /// That doubt never makes a charge richer than this, should the wall give all that was expected.
-    pub richest: f32,
-    /// The wall starts at coolant temperature and climbs this far above it while the engine runs, with this time constant.
-    pub rise_c: f32,
-    pub rise_s: f32,
-}
-
-impl FilmCal {
-    pub fn usable(&self) -> bool {
-        self.stick.valid(0.0, 0.97) && self.dry_s.valid(0.01, 100.0) && self.rise_c.is_finite() && self.rise_s > 0.0
-            && self.may_dry_faster.valid(1.0, 20.0) && (1.0..=1.5).contains(&self.leanest) && (0.6..=1.0).contains(&self.richest)
+settings! {
+    /// Fuel for the port walls: what sticks to them is added, what they give is left out. Off: every injection is taken to reach
+    /// its cylinder whole.
+    pub struct FilmCal in "film." on PortWalls {
+        /// Share of an injection that sticks to the wall, by wall temperature.
+        pub stick: Curve<8> ["share", 0.0..=0.97, by "°C"; expert],
+        /// Time constant of its evaporation, by wall temperature.
+        pub dry_s: Curve<8> ["s", 0.01..=100.0, by "°C"; expert],
+        /// The walls may dry this many times faster than `dry_s` says, by wall temperature. Even then a charge gets no leaner than
+        /// `leanest`, unless that breaks the limit below. Little doubt for a cold wall: most of what is added in doubt sticks, and
+        /// keeps it wet.
+        pub may_dry_faster: Curve<8> ["x", 1.0..=20.0, by "°C"; expert],
+        /// In doubt a charge gets no leaner than this.
+        pub leanest: f32 ["λ", 1.0..=1.5; expert],
+        /// That doubt never makes a charge richer than this, should the wall give all that was expected.
+        pub richest: f32 ["λ", 0.6..=1.0; expert],
+        /// The wall starts at coolant temperature and climbs this far above it while the engine runs.
+        pub rise_c: f32 ["°C", 0.0..=150.0; expert],
+        /// In this time it climbs all but a third of that.
+        pub rise_s: f32 ["s", 0.1..=3600.0; expert],
     }
 }
 
@@ -109,6 +108,7 @@ impl Film {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lughesen_cal::Group;
 
     fn doubt(times: f32) -> Curve<8> { Curve { x: core::array::from_fn(|i| i as f32 * 20.0), y: [times; 8] } }
 
@@ -198,9 +198,9 @@ mod tests {
 
     #[test]
     fn refuses_limits_that_do_not_burn() {
-        assert!(cal().usable());
+        assert!(cal().check().is_ok());
         for c in [FilmCal { may_dry_faster: doubt(0.9), ..cal() }, FilmCal { may_dry_faster: doubt(f32::NAN), ..cal() }, FilmCal { leanest: 0.9, ..cal() }, FilmCal { leanest: 1.7, ..cal() },
-            FilmCal { richest: 0.5, ..cal() }, FilmCal { richest: 1.1, ..cal() }] { assert!(!c.usable(), "{c:?}"); }
+            FilmCal { richest: 0.5, ..cal() }, FilmCal { richest: 1.1, ..cal() }] { assert!(c.check().is_err(), "{c:?}"); }
     }
 
     #[test]

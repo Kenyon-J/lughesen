@@ -18,7 +18,7 @@ fn hold_after(o: &mut Overrun, f: Facts, last: Decision, ms: u32) -> f32 {
 }
 
 fn cutting() -> Overrun {
-    let mut o = Overrun::new(SETTINGS).unwrap();
+    let mut o = Overrun::new(SETTINGS);
     assert_eq!(hold(&mut o, at(3000.0), 2000), 1.0);
     o
 }
@@ -27,7 +27,7 @@ fn near(a: f32, b: f32) -> bool { (a - b).abs() < 0.01 }
 
 #[test]
 fn shuts_the_fuel_off_a_while_after_the_foot_is_off() {
-    let mut o = Overrun::new(SETTINGS).unwrap();
+    let mut o = Overrun::new(SETTINGS);
     assert_eq!(hold(&mut o, at(3000.0), 290), 0.0);
     assert_eq!(hold(&mut o, at(3000.0), 20), 1.0, "all at once: ports too wet already must get no more");
 }
@@ -64,13 +64,13 @@ fn a_stopped_engine_has_no_cut() {
 
 #[test]
 fn waits_until_the_drivers_torque_has_gone() {
-    let mut o = Overrun::new(SETTINGS).unwrap();
+    let mut o = Overrun::new(SETTINGS);
     assert_eq!(hold_after(&mut o, at(3000.0), Decision { torque_pct: 30.0, at_least_pct: 10.0, ..Decision::default() }, 1000), 0.0);
 }
 
 #[test]
 fn needs_more_speed_to_begin_than_to_go_on() {
-    assert_eq!(hold(&mut Overrun::new(SETTINGS).unwrap(), at(1600.0), 1000), 0.0);
+    assert_eq!(hold(&mut Overrun::new(SETTINGS), at(1600.0), 1000), 0.0);
     assert_eq!(hold(&mut cutting(), at(1600.0), 1000), 1.0);
     assert!(hold(&mut cutting(), at(1390.0), 1) < 1.0);
 }
@@ -88,7 +88,7 @@ fn brings_the_fuel_back_early_when_the_speed_falls_fast() {
 fn leaves_a_cold_an_idling_and_a_just_started_engine_alone() {
     for f in [Facts { readings: Readings { clt_c: 0.0, ..at(3000.0).readings }, ..at(3000.0) }, at(800.0), Facts { running_s: 4.0, ..at(3000.0) },
         Facts { state: EngineState::Cranking, ..at(3000.0) }] {
-        assert_eq!(hold(&mut Overrun::new(SETTINGS).unwrap(), f, 1000), 0.0, "{f:?}");
+        assert_eq!(hold(&mut Overrun::new(SETTINGS), f, 1000), 0.0, "{f:?}");
     }
 }
 
@@ -98,6 +98,6 @@ fn refuses_settings_that_make_no_sense() {
     low.back_rpm.y[7] = 100.0;
     for s in [low, Settings { margin_rpm: 0.0, ..SETTINGS }, Settings { delay_s: f32::NAN, ..SETTINGS }, Settings { after_start_s: -1.0, ..SETTINGS },
         Settings { within_rpm: 0.0, ..SETTINGS }, Settings { coasting_s: 0.0, ..SETTINGS }, Settings { pressed_s: f32::NAN, ..SETTINGS }] {
-        assert!(Overrun::new(s).is_err(), "{s:?}");
+        assert!(lughesen_cal::Group::check(&s).is_err(), "{s:?}");
     }
 }

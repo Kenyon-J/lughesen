@@ -208,7 +208,7 @@ impl<H: Hal> Firmware<H> for StubFirmware {
             let ends = Box::leak(Box::<Wires>::default()).split();
             let kick_every = self.cfg.kick_every_ms as u8;
             let pipeline = if let Some(t) = &self.cfg.tune {
-                Some(Pipeline::new(PipelineConfig { sensors: t.sensors, calibration: t.cal, features: t.features, throttle: t.throttle, kept: t.kept, kick_every }, ends.control).expect("a calibration the core accepts"))
+                Some(Pipeline::new(PipelineConfig { sensors: t.sensors, tune: t.settings, kept: t.kept, kick_every }, ends.control).expect("a calibration the core accepts"))
             } else {
                 let (_, mut plan) = ends.control;
                 plan.write([Plan { advance_deg: self.cfg.advance_deg as f32, dwell_ticks: ticks(self.cfg.dwell_us),

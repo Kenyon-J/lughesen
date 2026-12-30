@@ -45,7 +45,7 @@ impl Rig {
         Rig { hal: Hal::default(), capture: Capture::new(ends.edge),
             planner: Planner::new(PlannerConfig { decoder, scheduler, turn: crate::turn::TurnConfig { window_deg: 120.0, map: None, sensor_supply: lughesen_hal::AnalogId(0) } }, &[cylinder], ends.angle).unwrap(),
             pipeline: Pipeline::new(PipelineConfig { sensors: crate::sensors::tests::cfg(),
-                calibration: crate::control::tests::cal(), features: features(), throttle: None, kept: None, kick_every: 5 }, ends.control).unwrap(),
+                tune: crate::tune::Tune { features: features(), ..crate::tune::tests::tune() }, kept: None, kick_every: 5 }, ends.control).unwrap(),
             us_per_deg: 1e6 / (6.0 * rpm), teeth: 0, cams: 0 }
     }
 
@@ -177,4 +177,4 @@ fn control_decides_the_same_wherever_a_tooth_cuts_in() {
     assert!(moments >= 8, "{moments}");
 }
 
-fn features() -> crate::features::Settings { crate::features::Settings { cranking_spark: Some(Default::default()), ..Default::default() } }
+fn features() -> crate::features::Settings { crate::features::Settings { cranking_spark: lughesen_cal::Switch::on(crate::features::cranking_spark::Settings { latest_btdc: 8.0 }), ..Default::default() } }

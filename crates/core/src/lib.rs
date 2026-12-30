@@ -17,10 +17,12 @@ pub mod request;
 pub mod scheduler;
 pub mod sensors;
 pub mod slots;
-pub mod table;
 pub mod throttle;
+pub mod tune;
 pub mod turn;
 pub mod wires;
+
+pub use lughesen_cal::{self as cal, table};
 
 #[cfg(test)]
 mod test_hal;

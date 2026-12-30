@@ -2,35 +2,36 @@
 //! Design: docs/firmware/2026-12-29-idle-design.md. The pedal and throttle cross-checks a car needs are NOT here yet: for
 //! the bench only.
 use crate::sensors::Readings;
+use lughesen_cal::settings;
 use lughesen_hal::{Level, OutputId, OutputScheduler, Pwm};
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ThrottleCal {
-    /// Plate angle per % of the throttle reading.
-    pub deg_per_pct: f32,
-    pub max_deg: f32,
-    /// Where the springs leave the plate.
-    pub limp_deg: f32,
-    /// Motor volts that hold the plate against the springs just above and just below that angle (both positive), and what
-    /// each further degree adds.
-    pub hold_open_v: (f32, f32),
-    pub hold_close_v: (f32, f32),
-    /// V/deg, V/(deg s), V s/deg.
-    pub kp: f32,
-    pub ki: f32,
-    pub kd: f32,
-    /// Smoothing of the speed signal, ms.
-    pub speed_ms: f32,
-    /// Motor volts per deg/s (back-EMF), and the most to apply beyond that: the current limit.
-    pub back_v: f32,
-    pub max_v: f32,
-}
-
-impl ThrottleCal {
-    pub fn usable(&self) -> bool {
-        self.deg_per_pct > 0.0 && self.max_deg > self.limp_deg && self.limp_deg >= 0.0 && self.max_v > 0.0 && self.speed_ms >= 0.0
-            && [self.kp, self.ki, self.kd, self.back_v].iter().all(|g| *g >= 0.0 && g.is_finite())
+settings! {
+    /// The electronic throttle.
+    pub struct ThrottleCal in "throttle." on Throttle {
+        /// Plate angle per % of the throttle reading.
+        pub deg_per_pct: f32 ["°/%", 0.1..=2.0; setup],
+        /// The plate fully open.
+        pub max_deg: f32 ["°", 10.0..=100.0; setup],
+        /// Where the springs leave the plate.
+        pub limp_deg: f32 ["°", 0.0..=45.0; setup],
+        /// Motor volts that hold the plate against the springs just above that angle, and what each further degree adds.
+        pub hold_open_v: (f32, f32) ["V", 0.0..=12.0; setup],
+        /// The same just below it, closing.
+        pub hold_close_v: (f32, f32) ["V", 0.0..=12.0; setup],
+        /// Volts for each degree off the target.
+        pub kp: f32 ["V/°", 0.0..=100.0; expert],
+        /// The same for each second that it lasts.
+        pub ki: f32 ["V/(° s)", 0.0..=1000.0; expert],
+        /// Volts against each deg/s of the plate.
+        pub kd: f32 ["V s/°", 0.0..=10.0; expert],
+        /// Smoothing of the speed signal.
+        pub speed_ms: f32 ["ms", 0.0..=100.0; expert],
+        /// Motor volts per deg/s: its back-EMF.
+        pub back_v: f32 ["V s/°", 0.0..=1.0; expert],
+        /// The most to apply beyond that: the current limit.
+        pub max_v: f32 ["V", 0.1..=16.0; setup],
     }
+    rules(s) { s.max_deg > s.limp_deg => "throttle.limp_deg" is "is not below max_deg" }
 }
 
 /// The integrator works within this distance of the target, and gives at most this.
@@ -56,9 +57,8 @@ pub struct Throttle {
 }
 
 impl Throttle {
-    pub fn new(cal: ThrottleCal) -> Result<Self, &'static str> {
-        if !cal.usable() { return Err("electronic throttle"); }
-        Ok(Throttle { cal, zero: Zero::Seeking { ms: 0, rest_ms: 0, at: f32::MAX, mean: 0.0 }, zero_deg: 0.0, last: None, speed: 0.0, integral_v: 0.0 })
+    pub fn new(cal: ThrottleCal) -> Self {
+        Throttle { cal, zero: Zero::Seeking { ms: 0, rest_ms: 0, at: f32::MAX, mean: 0.0 }, zero_deg: 0.0, last: None, speed: 0.0, integral_v: 0.0 }
     }
 
     pub fn zero_deg(&self) -> f32 { self.zero_deg }

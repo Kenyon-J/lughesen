@@ -10,7 +10,8 @@ use crate::{
 };
 use anyhow::{bail, Context};
 use lughesen_core::{
-    features::{Settings, driver, idle, least_air, overrun}, throttle::ThrottleCal,
+    cal::{Group, Switch},
+    features::{Settings, cranking_spark, driver, idle, least_air, overrun}, throttle::ThrottleCal,
     film::FilmCal,
     heat::{AtShutOff, HeatCal},
     control::{Calibration, LoadSource},
@@ -25,11 +26,9 @@ use std::{array::from_fn, path::Path};
 /// Everything the firmware needs to run the tables on this engine and board.
 #[derive(Clone, Debug)]
 pub struct Tune {
-    pub cal: Calibration,
+    /// The electronic throttle with `throttle = "dbw"` and `dbw_control = "firmware"`; idle control and the pedal come with it.
+    pub settings: lughesen_core::tune::Tune,
     pub sensors: SensorsConfig,
-    pub features: Settings,
-    /// With `throttle = "dbw"` and `dbw_control = "firmware"`; idle control and the pedal come with it.
-    pub throttle: Option<ThrottleCal>,
     /// With `[engine] soak`: what the firmware noted when the engine was shut off, long ago.
     pub kept: Option<AtShutOff>,
 }
@@ -87,21 +86,23 @@ impl Tune {
         if let Some(t) = &plate { d.air.throttle_bore_mm = t.bore_mm; }
         let d = &d;
         let cal = calibration(d, &injector, &coil, e.fuel_system, e.rail_bar, e.fuel_film, plate.is_some());
-        if let Some(p) = cal.problem() { bail!("base tune: {p}"); }
         let start = crate::engine::profile::Profile::new(&cfg.profile)?.at(0.0);
         let kept = e.soak.filter(|s| s.remembered).map(|_| {
             let (clt, air) = (start.clt_c, start.iat_c.unwrap_or(crate::engine::air::T_AMB - 273.15));
             AtShutOff { air_c: air as f32, sensor_c: air as f32, injector_c: (air + soak::COOLANT_SHARE * (clt - air)) as f32, clock_s: Some(0) }
         });
-        let mut features = Settings { cranking_spark: Some(Default::default()), ..Settings::default() };
+        let mut features = Settings { cranking_spark: Switch::on(cranking_spark::Settings { latest_btdc: 8.0 }), ..Settings::default() };
         if plate.is_some() {
             let idle = idle(d);
-            (features.driver, features.overrun) = (Some(pedal()), Some(overrun(&idle, d.geometry.cylinders)));
+            (features.driver, features.overrun) = (Switch::on(pedal()), Switch::on(overrun(&idle, d.geometry.cylinders)));
             // 2.75 is enough for every throttle snapped shut from 4500 and 5800 rpm, 0 to 90 degC
-            features.least_air = Some(least_air::Settings { most_pct: Curve { y: idle.torque_pct.y.map(|t| 3.0 * t), ..idle.torque_pct } });
-            features.idle = Some(idle);
+            features.least_air = Switch::on(least_air::Settings { most_pct: Curve { y: idle.torque_pct.y.map(|t| 3.0 * t), ..idle.torque_pct } });
+            features.idle = Switch::on(idle);
         }
-        Ok(Tune { cal, sensors: sensors(cfg, base, &board, d)?, features, throttle: plate.map(|t| position(&t, d)), kept })
+        let throttle = plate.map_or_else(Switch::off, |t| Switch::on(position(&t, d)));
+        let settings = lughesen_core::tune::Tune { engine: cal, features, throttle };
+        if let Err(p) = settings.check() { bail!("base tune: {p}"); }
+        Ok(Tune { settings, sensors: sensors(cfg, base, &board, d)?, kept })
     }
 }
 
@@ -136,6 +137,7 @@ fn calibration(d: &EngineData, inj: &InjectorSpec, coil: &CoilSpec, fuel: FuelSy
     // 80 % of the typical current limit, so that even a fast coil spends little time limiting
     let amps = 0.8 * coil.i_limit_a.typ;
     let curve = |x: [f32; 8], y: [f64; 8]| Curve { x, y: y.map(|v| v as f32) };
+    let with_film = film;
     let film = if film { d.film.typical() } else { crate::engine::film::FilmParams::none() };
     // what never burns must be added: at the wall temperature of the moment, which climbs after starting
     let need = |wall: f64| 1.0 / (1.0 - film.lost(wall));
@@ -152,6 +154,9 @@ fn calibration(d: &EngineData, inj: &InjectorSpec, coil: &CoilSpec, fuel: FuelSy
         lambda: grid(speeds(max), from_fn(|i| [20.0, 40.0, 60.0, 70.0, 80.0, 88.0, 95.0, 105.0][i]), |_, p| lerp(&[(0.0, 1.0), (70.0, 1.0), (95.0, 0.88), (110.0, 0.88)], p)),
         advance: grid(speeds(max), kpa, spark),
         // a dyno sweep of the bench engines, at idle and at part load: 2.8e-4 per degree squared fits all three within 3 %
+        // to be found on a dyno; the bench tune does without, and knock does not hold its table back by much
+        best_spark: Switch::off(),
+        look_ahead: true,
         late_spark: { let late = [0.0, 6.0, 12.0, 18.0, 24.0, 30.0]; Curve { x: late, y: late.map(|deg| 1.0 - 2.8e-4 * deg * deg) } },
         fallback_tps_pct: (0..200).map(|i| i as f64 * 0.05).find(|p| steady_map(d, &thr, idle, p / 100.0 * open) > 22e3).unwrap_or(1.0) as f32,
         map_estimate: grid(speeds(max), from_fn(|i| [0.0, 1.5, 3.0, 5.0, 8.0, 12.0, 17.0, 24.0, 35.0, 50.0, 70.0, 100.0][i]),
@@ -176,10 +181,10 @@ fn calibration(d: &EngineData, inj: &InjectorSpec, coil: &CoilSpec, fuel: FuelSy
         richest: 0.75,
         // one angle at every speed, until an engine is measured
         inj_end_btdc_deg: Curve { x: speeds(max), y: [400.0; 8] },
-        film: FilmCal { stick: curve(WALL, WALL.map(|t| film.stick(t as f64))), dry_s: curve(WALL, WALL.map(|t| film.dry_s(t as f64))),
+        film: Switch { on: with_film, with: FilmCal { stick: curve(WALL, WALL.map(|t| film.stick(t as f64))), dry_s: curve(WALL, WALL.map(|t| film.dry_s(t as f64))),
             // Estimates. Warm, 3 to 6 do about equally well: docs/firmware/2026-12-30-fuelling-architecture.md, section 1.
-            may_dry_faster: curve(WALL, [1.25, 1.25, 1.25, 1.25, 1.25, 4.8, 6.0, 6.0]), leanest: 1.1, richest: 0.7, rise_c: film.rise_k as f32, rise_s: film.rise_s as f32 },
-        heat: Some(heat(&d.soak.typical(), fuel, rail_bar)),
+            may_dry_faster: curve(WALL, [1.25, 1.25, 1.25, 1.25, 1.25, 4.8, 6.0, 6.0]), leanest: 1.1, richest: 0.7, rise_c: film.rise_k as f32, rise_s: film.rise_s as f32 } },
+        heat: Switch::on(heat(&d.soak.typical(), fuel, rail_bar)),
         dwell_ms: curve(VOLTS, VOLTS.map(|v| typ_coil.time_to(amps, v as f64).unwrap_or(7.5e-3).min(7.5e-3) * 1e3)),
         // a little rich, for the first sparks
         crank: curve(CLT, CLT.map(|t| 1.1 * need(t as f64))),
