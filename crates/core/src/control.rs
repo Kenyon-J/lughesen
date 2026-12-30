@@ -1,14 +1,17 @@
 //! The engine by its tables: what the readings mean (`judge`), what the tables want (`propose`), and the pulses that give
 //! it (`plan`). The pipeline calls them in that order.
 //! Design: docs/firmware/2026-12-29-tables-design.md.
-use crate::{facts::{EngineState, Facts}, film::{Film, FilmCal}, heat::{AtShutOff, Heat, HeatCal}, injector::{Injector, Pulse}, request::Offer, scheduler::Plan, sensors::Readings, table::{Curve, Table, solve}};
+use crate::{facts::{EngineState, Facts}, film::{Film, FilmCal}, heat::{AtShutOff, Heat, HeatCal}, injector::{Injector, Pulse}, request::{Offer, cut_order}, scheduler::{MAX_CYLINDERS, Plan}, sensors::Readings, table::{Curve, Table, solve}};
 
 /// Gas constant of air, J/(kg K).
 const R_AIR: f32 = 287.05;
-/// The engine must have stood still this long before the manifold is taken to be at atmospheric pressure.
+/// Air pressure a car can meet, kPa. It changes no faster than this, s: a mountain road.
+const BARO_KPA: core::ops::RangeInclusive<f32> = 50.0..=110.0;
+const BARO_S: f32 = 1.0;
+/// Two good sensors differ by no more than this, kPa. More is a fault, and nothing to correct for.
+const SENSORS_APART_KPA: f32 = 5.0;
+/// Without a sensor for it: the engine must have stood still this long before the manifold is taken to be at that pressure.
 const BARO_SETTLE_MS: u16 = 1000;
-/// Full torque is what the engine makes on this manifold pressure, kPa.
-const FULL_KPA: f32 = 101.3;
 /// The trend of the speed is taken over this long: a few firings, which each make the speed jump.
 const TREND_S: f32 = 0.05;
 /// Pedal below this, %: the driver's foot is off it.
@@ -27,6 +30,10 @@ pub struct Calibration {
     /// Of one cylinder.
     pub displacement_cc: f32,
     pub cylinders: u8,
+    /// The cylinder bank of each firing position, 0 or 1: a cut takes from both alike.
+    pub banks: [u8; MAX_CYLINDERS],
+    /// Manifold pressure of full torque, kPa. Every torque in % is a share of what the engine makes on it.
+    pub full_kpa: f32,
     pub stoich_afr: f32,
     pub load: LoadSource,
     /// Volumetric efficiency referred to manifold pressure and charge temperature, by rpm and kPa.
@@ -50,7 +57,8 @@ pub struct Calibration {
     /// Richest lambda that still burns well. Below 1 also so that air for the fuel on the walls is always less than the air
     /// that wetted them: it must die away, not feed itself.
     pub richest: f32,
-    pub inj_end_btdc_deg: f32,
+    /// When the injector closes, by rpm.
+    pub inj_end_btdc_deg: Curve<8>,
     pub film: FilmCal,
     /// None: a hot restart gets no correction.
     pub heat: Option<HeatCal>,
@@ -73,7 +81,9 @@ impl Calibration {
     /// None when usable, else what is wrong.
     pub fn problem(&self) -> Option<&'static str> {
         let rules = [
-            (self.displacement_cc > 0.0 && self.cylinders > 0 && self.stoich_afr > 1.0, "engine size or fuel"),
+            (self.displacement_cc > 0.0 && (1..=MAX_CYLINDERS).contains(&(self.cylinders as usize)) && self.stoich_afr > 1.0, "engine size or fuel"),
+            (self.banks.iter().all(|b| *b < 2), "cylinder banks"),
+            ((80.0..=400.0).contains(&self.full_kpa), "pressure of full torque"),
             (self.ve.valid(0.0, 2.0), "volumetric efficiency table"),
             (self.lambda.valid(0.5, 1.5), "lambda table"),
             (self.advance.valid(-20.0, 60.0), "advance table"),
@@ -84,7 +94,7 @@ impl Calibration {
             (self.injector.usable(), "injector"),
             ((0.6..=0.95).contains(&self.richest), "richest mixture"),
             (self.manifold_l > 0.0, "manifold volume"),
-            (self.ivc_btdc_deg.is_finite() && self.inj_end_btdc_deg >= self.ivc_btdc_deg && self.inj_end_btdc_deg < 720.0, "end of injection"),
+            (self.ivc_btdc_deg.is_finite() && self.inj_end_btdc_deg.valid(self.ivc_btdc_deg, 719.0), "end of injection"),
             (self.film.usable(), "fuel film"),
             (self.heat.is_none_or(|h| h.usable()), "heat after a stand"),
             (self.dwell_ms.valid(0.0, 20.0), "dwell"),
@@ -118,6 +128,10 @@ pub struct Controller {
     now: Demand,
     still_ms: u16,
     baro_kpa: f32,
+    /// What the manifold's sensor reads above the air pressure's with the engine at rest, kPa.
+    map_over_baro: f32,
+    /// Firing positions in the order in which they lose their fuel.
+    cut_order: [u8; MAX_CYLINDERS],
     /// Manifold pressure by the filling model alone: follows the estimate with the manifold's lag.
     model_kpa: Option<f32>,
     film: Film,
@@ -133,7 +147,7 @@ impl Controller {
     /// `kept`: what `at_shut_off` gave when this engine last stopped, if that was before the power went.
     pub fn new(cal: Calibration, kept: Option<AtShutOff>) -> Result<Self, &'static str> {
         if let Some(p) = cal.problem() { return Err(p); }
-        Ok(Controller { film: Film::new(cal.film), heat: cal.heat.map(|h| Heat::new(h, kept)), battery_v: 0.0, cycle_s: 1.0, cal, facts: Facts::default(), now: Demand::default(), still_ms: 0, baro_kpa: 101.3, model_kpa: None, past_rpm: None })
+        Ok(Controller { cut_order: cut_order(&cal.banks, cal.cylinders), film: Film::new(cal.film), heat: cal.heat.map(|h| Heat::new(h, kept)), battery_v: 0.0, cycle_s: 1.0, cal, facts: Facts::default(), now: Demand::default(), still_ms: 0, baro_kpa: 101.3, map_over_baro: 0.0, model_kpa: None, past_rpm: None })
     }
 
     fn estimate(&self, rpm: f32, tps_pct: f32) -> f32 { self.cal.map_estimate.at(rpm, tps_pct) * self.baro_kpa / 101.3 }
@@ -149,6 +163,10 @@ impl Controller {
     /// JUDGE: every millisecond.
     pub fn judge(&mut self, r: &Readings) -> Facts {
         self.film.on_tick(r.clt_c, self.facts.state == EngineState::Running);
+        let still = r.rpm <= 0.0;
+        // a starter that turns the engine empties the manifold long before the speed is known
+        self.still_ms = if still && !r.turning { self.still_ms.saturating_add(1) } else { 0 };
+        self.follow_baro(r, still);
         let c = &self.cal;
         let turned = self.facts.state != EngineState::Stopped;
         if let Some(h) = &mut self.heat {
@@ -158,13 +176,10 @@ impl Controller {
                 _ => {}
             }
         }
-        if r.rpm <= 0.0 {
-            self.still_ms = self.still_ms.saturating_add(1);
-            if self.still_ms >= BARO_SETTLE_MS && let Some(p) = r.map_kpa.filter(|p| (50.0..=110.0).contains(p)) { self.baro_kpa = p; }
+        if still {
             (self.facts, self.model_kpa, self.past_rpm) = (Facts { readings: *r, foot_off: foot_off(r), ..Facts::default() }, None, None);
             return self.facts;
         }
-        self.still_ms = 0;
         let state = match self.facts.state {
             EngineState::Running if r.rpm >= c.crank_rpm => EngineState::Running,
             _ if r.rpm >= c.run_rpm => EngineState::Running,
@@ -180,7 +195,7 @@ impl Controller {
         // without a sensor the pressure is where the filling model has got to, on its way to the estimate
         let filling = self.model_kpa.unwrap_or(estimate);
         let map = match c.load { LoadSource::ManifoldPressure => r.map_kpa.unwrap_or(filling), LoadSource::Throttle => filling };
-        let map = (map + self.map_ahead(estimate, r, map)).clamp(5.0, map.max(self.baro_kpa));
+        let map = (map + self.map_ahead(estimate, r, map)).clamp(5.0, map.max(estimate).max(self.baro_kpa));
         let c = &self.cal;
         let flow_g_s = self.facts.air_mg * 1e-3 * c.cylinders as f32 * r.rpm / 120.0;
         if let Some(h) = &mut self.heat {
@@ -193,6 +208,17 @@ impl Controller {
         self.facts = Facts { state, readings: *r, rpm_per_s, map_kpa: map, charge_c, air_mg, foot_off: foot_off(r), running_s, burnable_pct: 0.0 };
         self.facts.burnable_pct = self.burnable_pct();
         self.facts
+    }
+
+    /// By its sensor, going uphill too, but as the manifold's sensor would read it: what they differ by at rest is an error of one of
+    /// them, and torque goes by the manifold's. For lack of a sensor the last stop's reading serves until the next.
+    fn follow_baro(&mut self, r: &Readings, still: bool) {
+        let filled = r.map_kpa.filter(|p| self.still_ms >= BARO_SETTLE_MS && BARO_KPA.contains(p));
+        let sensed = r.baro_kpa.filter(|p| BARO_KPA.contains(p));
+        if let (Some(map), Some(baro)) = (filled, sensed) && (map - baro).abs() <= SENSORS_APART_KPA { self.map_over_baro = map - baro; }
+        if let Some(p) = sensed.map(|p| p + self.map_over_baro).or(filled) {
+            self.baro_kpa += (p - self.baro_kpa) * if still { 1.0 } else { 1e-3 / BARO_S };
+        }
     }
 
     /// What the tables want, given the facts just judged.
@@ -223,7 +249,7 @@ impl Controller {
     /// Torque with this manifold pressure and the table's spark, as a share of the engine's best.
     fn torque_pct(&self, kpa: f32) -> f32 {
         let (ve, rpm) = (&self.cal.ve, self.facts.readings.rpm);
-        100.0 * ve.at(rpm, kpa) * kpa / (ve.at(rpm, FULL_KPA) * FULL_KPA)
+        100.0 * ve.at(rpm, kpa) * kpa / (ve.at(rpm, self.cal.full_kpa) * self.cal.full_kpa)
     }
 
     /// The least torque whose air burns the fuel coming off the port walls, which cannot be kept out. Of the fuel for a cold
@@ -238,17 +264,19 @@ impl Controller {
     }
 
     /// From the end of an injection to the intake valve closing, as a share of the cycle.
-    fn lead(&self) -> f32 { (self.cal.inj_end_btdc_deg - self.cal.ivc_btdc_deg) / 720.0 }
+    fn lead(&self) -> f32 { (self.inj_end_btdc() - self.cal.ivc_btdc_deg) / 720.0 }
+
+    fn inj_end_btdc(&self) -> f32 { self.cal.inj_end_btdc_deg.at(self.facts.readings.rpm) }
 
     /// What the engine can do right now, for DECIDE.
     pub fn offer(&self) -> Offer<'_> {
-        Offer { spark_btdc: self.now.advance_deg, torque_pct: self.torque_pct(self.facts.map_kpa), late_spark: &self.cal.late_spark, cylinders: self.cal.cylinders }
+        Offer { spark_btdc: self.now.advance_deg, torque_pct: self.torque_pct(self.facts.map_kpa), late_spark: &self.cal.late_spark, cut_order: &self.cut_order[..self.cal.cylinders as usize] }
     }
 
     /// Throttle opening, %, that lets in the air for this torque at the present speed.
     pub fn throttle_pct(&self, air_pct: f32) -> f32 {
         if air_pct >= 100.0 { return 100.0; }
-        let kpa = solve(|kpa| self.torque_pct(kpa), air_pct, 0.0, FULL_KPA);
+        let kpa = solve(|kpa| self.torque_pct(kpa), air_pct, 0.0, self.cal.full_kpa);
         solve(|pct| self.estimate(self.facts.readings.rpm, pct), kpa, 0.0, 100.0)
     }
 
@@ -260,7 +288,7 @@ impl Controller {
         let fill_ms = (c.manifold_l / drawn_l_s.max(1e-3) * 1e3).max(1.0);
         let model = self.model_kpa.unwrap_or(estimate);
         let deg_per_ms = r.rpm * 6e-3;
-        let lead_ms = (c.inj_end_btdc_deg - c.ivc_btdc_deg) / deg_per_ms + self.now.inj_ms;
+        let lead_ms = (c.inj_end_btdc_deg.at(r.rpm) - c.ivc_btdc_deg) / deg_per_ms + self.now.inj_ms;
         self.model_kpa = Some(model + (estimate - model) / (1.0 + fill_ms));
         // without a throttle signal there is nothing to look ahead with
         if r.tps_pct.is_none() || self.facts.state != EngineState::Running { return 0.0; }
@@ -292,11 +320,11 @@ impl Controller {
     /// The present demand for the scheduler, for cylinder `i`, with the spark that was decided. Without a usable spark there
     /// is no fuel either: it would leave unburned.
     pub fn plan(&self, i: usize, spark_btdc: f32, fuel: bool, tick_hz: u32) -> Plan {
-        if !spark_btdc.is_finite() { return Plan { inj_end_btdc_deg: self.cal.inj_end_btdc_deg, ..Plan::default() }; }
+        if !spark_btdc.is_finite() { return Plan { inj_end_btdc_deg: self.inj_end_btdc(), ..Plan::default() }; }
         let ticks = |ms: f32| (ms * 1e-3 * tick_hz as f32 + 0.5) as u32;
         let d = &self.now;
         let pulse = if fuel && d.fuel_mg > 0.0 { self.injection(i) } else { Pulse::default() };
-        Plan { advance_deg: spark_btdc, dwell_ticks: ticks(d.dwell_ms), inj_end_btdc_deg: self.cal.inj_end_btdc_deg,
+        Plan { advance_deg: spark_btdc, dwell_ticks: ticks(d.dwell_ms), inj_end_btdc_deg: self.inj_end_btdc(),
             inj_ticks: ticks(pulse.ms), fuel_mg: (pulse.fuel_mg > 0.0).then_some(pulse.fuel_mg) }
     }
 }

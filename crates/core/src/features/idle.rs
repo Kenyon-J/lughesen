@@ -10,8 +10,8 @@ pub struct Settings {
     pub target_rpm: Curve<8>,
     /// Torque expected to hold that speed, by coolant temperature.
     pub torque_pct: Curve<8>,
-    /// Torque added while cranking; it fades over `start_s` once the engine runs.
-    pub start_pct: f32,
+    /// Torque added while cranking, by coolant temperature; it fades over `start_s` once the engine runs.
+    pub start_pct: Curve<8>,
     pub start_s: f32,
     pub reserve_pct: f32,
     /// Percent per rpm too slow; percent per rpm and second; the most the latter may learn.
@@ -44,8 +44,8 @@ impl Feature for Idle {
     type Settings = Settings;
 
     fn new(s: Settings) -> Result<Self, &'static str> {
-        let usable = s.target_rpm.valid(300.0, 3000.0) && s.torque_pct.valid(0.0, 60.0) && s.start_s > 0.0
-            && [s.start_pct, s.reserve_pct, s.p, s.i, s.most_trim_pct, s.learn_within_rpm, s.learn_after_s, s.lead_s, s.least_charge].iter().all(|v| v.is_finite() && *v >= 0.0);
+        let usable = s.target_rpm.valid(300.0, 3000.0) && s.torque_pct.valid(0.0, 60.0) && s.start_pct.valid(0.0, 60.0) && s.start_s > 0.0
+            && [s.reserve_pct, s.p, s.i, s.most_trim_pct, s.learn_within_rpm, s.learn_after_s, s.lead_s, s.least_charge].iter().all(|v| v.is_finite() && *v >= 0.0);
         if usable { Ok(Idle { s, trim_pct: 0.0, held_up_s: 0.0 }) } else { Err("idle") }
     }
 
@@ -60,7 +60,7 @@ impl Feature for Idle {
         // Idle's air by the second, not by the stroke, so that the throttle stays put while the speed wanders. The same
         // torque at any speed would open it as the engine speeds up, and close it as a load drags the engine down.
         let steady = s.torque_pct.at(clt) + self.trim_pct;
-        let expected = (steady + s.start_pct * starting) * (target / ahead.max(0.5 * target));
+        let expected = (steady + s.start_pct.at(clt) * starting) * (target / ahead.max(0.5 * target));
         if facts.state != EngineState::Running { return Request { at_least_pct: expected, ..Request::NOTHING }; }
         let air_at_least_pct = (s.least_charge * steady).max(0.0);
         if !facts.foot_off {

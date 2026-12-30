@@ -27,6 +27,7 @@ pub struct SimHal {
     pub(crate) errors: Vec<(Time, ScheduleError, OutputId)>,
     /// What the clock that runs with the key off shows as the run begins.
     pub clock_from_s: Option<u32>,
+    pub baro_kpa: Option<f32>,
     pub analog: crate::analog::AnalogBank,
     pub knock: crate::knock::KnockBank,
     pub wb: crate::wideband::WidebandBank,
@@ -48,6 +49,7 @@ impl SimHal {
             notes: Vec::new(),
             errors: Vec::new(),
             clock_from_s: Some(0),
+            baro_kpa: Some((crate::engine::cylinder::P_ATM / 1e3) as f32),
             analog: crate::analog::AnalogBank::default(),
             knock: crate::knock::KnockBank::default(),
             wb: crate::wideband::WidebandBank::default(),
@@ -77,6 +79,10 @@ impl Timebase for SimHal {
 
 impl WallClock for SimHal {
     fn clock_s(&self) -> Option<u32> { self.clock_from_s.map(|s| s + self.now.as_secs_f64() as u32) }
+}
+
+impl Barometer for SimHal {
+    fn baro_kpa(&self) -> Option<f32> { self.baro_kpa }
 }
 
 impl OutputScheduler for SimHal {

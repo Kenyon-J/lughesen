@@ -409,6 +409,9 @@ impl Decoder {
         if self.period == 0 { 0.0 } else { (d + self.cfg.sensor_delay_ticks) as f32 / self.ticks_per_deg() }
     }
 
+    /// Crank edges keep coming, whether or not they make sense yet.
+    pub fn turning(&self) -> bool { self.last.is_some() }
+
     /// In step with the wheel. Positions may still be withheld for a moment, while the tooth count is in doubt.
     pub fn synced(&self) -> bool { self.gaps >= self.cfg.gaps_to_sync }
 

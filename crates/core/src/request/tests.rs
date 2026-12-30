@@ -2,7 +2,10 @@ use super::*;
 
 const LATE: Curve<6> = Curve { x: [0.0, 6.0, 12.0, 18.0, 24.0, 30.0], y: [1.0, 0.99, 0.95, 0.9, 0.8, 0.7] };
 
-fn offer(cylinders: u8) -> Offer<'static> { Offer { spark_btdc: 20.0, torque_pct: 40.0, late_spark: &LATE, cylinders } }
+fn offer(cylinders: u8) -> Offer<'static> {
+    const ORDERS: [[u8; MAX_CYLINDERS]; 9] = [[0, 1, 2, 3, 4, 5, 6, 7]; 9];
+    Offer { spark_btdc: 20.0, torque_pct: 40.0, late_spark: &LATE, cut_order: &ORDERS[cylinders as usize][..cylinders as usize] }
+}
 
 /// The table's spark is 20 deg, and there is air for 40 %, in eight cylinders.
 fn decided(requests: impl IntoIterator<Item = (Id, Request)>) -> Decision {
@@ -105,17 +108,39 @@ fn the_deepest_cut_wins_and_leaves_air_and_spark_alone() {
     assert_eq!((slight.cut, slight.cut_by), (0, None), "too little for even one cylinder");
 }
 
-/// By firing position: every other cylinder, not one bank of the firing order and then the next.
+/// By firing position, as evenly as can be: opposite first, then between those.
 #[test]
 fn a_cut_is_spread_over_the_firing_order() {
-    let off = |n: u8, k: u8| decide(&offer(n), [cuts(0, k as f32 / n as f32)]).cut;
-    assert_eq!((off(8, 2), off(8, 4), off(4, 2), off(6, 3)), (0b0001_0001, 0b0101_0101, 0b0101, 0b01_0101));
-    assert_eq!(decided([cuts(0, 0.45)]).cut.count_ones(), 4, "3.6 cylinders");
+    let inline = |n: u8| cut_order(&[0; MAX_CYLINDERS], n)[..n as usize].to_vec();
+    assert_eq!((inline(4), inline(6), inline(8)), (vec![0, 2, 1, 3], vec![0, 3, 1, 4, 2, 5], vec![0, 4, 2, 6, 1, 5, 3, 7]));
     for n in 1..=8 {
-        assert_eq!(off(n, n), 0xffu8 >> (8 - n), "{n} cylinders");
-        for k in 0..n {
-            let (fewer, more) = (off(n, k), off(n, k + 1));
-            assert!(fewer & more == fewer && more.count_ones() == k as u32 + 1, "one more of {n}, and the others stay: {fewer:b}, {more:b}");
+        let mut all = inline(n);
+        all.sort();
+        assert_eq!(all, (0..n).collect::<Vec<_>>());
+    }
+}
+
+/// Whatever the firing order, neither bank ever loses more than one cylinder more than the other. Ford V6 1-4-2-5-3-6, LS1
+/// 1-8-7-2-6-5-4-3, and an older V8, 1-5-4-2-6-3-7-8, that fires one bank twice in a row. In these, cylinders that fire
+/// opposite each other are on different banks. In the last, a V8 with a flat crank, whose banks fire in turn, they are not.
+#[test]
+fn a_cut_takes_from_both_banks_alike() {
+    for (n, banks) in [(6, [0, 1, 0, 1, 0, 1, 0, 0]), (8, [0, 1, 0, 1, 1, 0, 1, 0]), (8, [0, 1, 0, 0, 1, 0, 1, 1]), (8, [0, 1, 0, 1, 0, 1, 0, 1])] {
+        let order = cut_order(&banks, n);
+        for k in 1..=n as usize {
+            let second = order[..k].iter().filter(|i| banks[**i as usize] == 1).count();
+            assert!(second.abs_diff(k - second) <= 1, "{k} of {order:?}");
         }
+    }
+    assert_eq!(cut_order(&[0, 1, 0, 1, 0, 1, 0, 0], 6)[..2], [0, 3], "opposite, and one of each bank");
+}
+
+#[test]
+fn a_deeper_cut_adds_to_a_shallower() {
+    let off = |k: u8| decide(&offer(8), [cuts(0, k as f32 / 8.0)]).cut;
+    assert_eq!(decided([cuts(0, 0.45)]).cut.count_ones(), 4, "3.6 cylinders");
+    for k in 0..8 {
+        let (fewer, more) = (off(k), off(k + 1));
+        assert!(fewer & more == fewer && more.count_ones() == k as u32 + 1, "{fewer:b}, {more:b}");
     }
 }

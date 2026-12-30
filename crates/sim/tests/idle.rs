@@ -85,3 +85,17 @@ fn a_lost_throttle_position_leaves_the_plate_to_its_springs() {
         if (limp - 7.0).abs() < 1.0 && r.highest(6.0, 9.0) < r.target + 1300.0 { Ok(()) } else { Err(format!("{limp:.1} deg, {:.0} rpm", r.highest(6.0, 9.0))) }
     });
 }
+
+/// A board without its own sensor for the air pressure, or one whose sensor is lost, takes the manifold's at rest.
+#[test]
+fn idles_without_a_barometer() {
+    all(ENGINES.iter().flat_map(|e| ["min", "max"].map(|c| (*e, c))).collect(), |&(e, c)| {
+        let [with, without] = ["", "barometer = false"].map(|b| run_with(b, e, c, 90.0, 14.0, ""));
+        without.idles(11.0, 14.0)?;
+        // the same air and the same sensor for the manifold: the second one makes little difference
+        let (a, b) = (with.mean(2, 11.0, 14.0), without.mean(2, 11.0, 14.0));
+        println!("{e} {c}: plate at {a:.3} deg with, {b:.3} without");
+        if a == b || (a - b).abs() > 0.05 * b { return Err(format!("{a:.3} and {b:.3} deg")); }
+        Ok(())
+    });
+}

@@ -16,7 +16,7 @@ pub fn cal() -> Calibration {
     let mut map_estimate = flat(500.0, 600.0, 0.0, 9.0, 40.0);
     map_estimate.z[11] = [98.0; 12];
     Calibration {
-        displacement_cc: 500.0, cylinders: 4, stoich_afr: 14.7, load: LoadSource::ManifoldPressure, fallback_tps_pct: 1.0,
+        displacement_cc: 500.0, cylinders: 4, banks: [0; MAX_CYLINDERS], full_kpa: 101.3, stoich_afr: 14.7, load: LoadSource::ManifoldPressure, fallback_tps_pct: 1.0,
         ve: flat(500.0, 500.0, 20.0, 6.0, 0.8), lambda: flat(500.0, 900.0, 20.0, 12.0, 1.0), advance, map_estimate,
         late_spark: Curve { x: [0.0, 6.0, 12.0, 18.0, 24.0, 30.0], y: [1.0, 0.99, 0.95, 0.9, 0.8, 0.7] },
         coolant_share: Curve { x: [0.0, 5.0, 10.0, 20.0, 50.0, 100.0], y: [0.25; 6] }, manifold_l: 2.0, ivc_btdc_deg: 120.0,
@@ -25,7 +25,7 @@ pub fn cal() -> Calibration {
             dead_ms: Table { x: VOLTS, y: [1.0, 3.0, 3.5, 4.0], z: [-0.06, 0.0, 0.015, 0.03].map(|more| [3.2, 2.0, 1.25, 0.85, 0.7, 0.55, 0.47, 0.4].map(|v| v + more)) },
             shortest_ms: 0.4, max_duty: 0.75 },
         richest: 0.75,
-        inj_end_btdc_deg: 400.0,
+        inj_end_btdc_deg: Curve { x: core::array::from_fn(|i| 1000.0 * i as f32), y: [400.0; 8] },
         film: FilmCal { stick: curve(CLT, [0.0; 8]), dry_s: curve(CLT, [1.0; 8]), may_dry_faster: curve(CLT, [3.0; 8]), leanest: 1.05, richest: 0.7, rise_c: 0.0, rise_s: 1.0 }, heat: None, dwell_ms: curve(VOLTS, [6.0, 3.8, 2.8, 2.2, 2.0, 1.8, 1.65, 1.5]),
         crank: curve(CLT, [4.0, 3.0, 2.0, 1.5, 1.3, 1.15, 1.1, 1.05]), after_start: curve(CLT, [0.5, 0.4, 0.3, 0.2, 0.1, 0.05, 0.05, 0.05]),
         after_start_s: 10.0, warm_up: curve(CLT, [1.7, 1.5, 1.35, 1.2, 1.1, 1.03, 1.0, 1.0]),
@@ -150,6 +150,10 @@ fn bad_calibrations_are_refused() {
     assert_eq!(bad(|k| k.lambda.z[0][0] = 0.0), Some("lambda table"));
     assert_eq!(bad(|k| k.advance.x[4] = 0.0), Some("advance table"));
     assert_eq!(bad(|k| k.injector.flow_mg_ms = 0.0), Some("injector"));
+    assert_eq!(bad(|k| k.banks[1] = 2), Some("cylinder banks"));
+    assert_eq!(bad(|k| k.cylinders = 9), Some("engine size or fuel"));
+    assert_eq!(bad(|k| k.full_kpa = 0.0), Some("pressure of full torque"));
+    assert_eq!(bad(|k| k.inj_end_btdc_deg.y[7] = 100.0), Some("end of injection"));
     assert_eq!(bad(|k| k.richest = 0.4), Some("richest mixture"));
     assert_eq!(bad(|k| k.heat = Some(HeatCal { injector_pace: 0.0, ..crate::heat::tests::cal() })), Some("heat after a stand"));
     assert_eq!(bad(|k| k.crank_rpm = 500.0), Some("cranking speeds"));
@@ -335,4 +339,79 @@ fn a_stand_is_timed_and_a_return_line_cools() {
     assert!(hot > 1.05 * usual, "{hot} {usual}");
     for c in [&mut c, &mut cooled] { hold(c, at(1920, 2000.0), 20_000); }
     assert!(ms(&c) > 1.05 * usual && ms(&cooled) < 1.01 * usual, "{} {} {usual}", ms(&c), ms(&cooled));
+}
+
+/// Up a mountain without a stop: with a sensor for the air pressure the fuel follows; without one it is that of the last stop.
+#[test]
+fn the_air_pressure_is_followed_while_the_engine_runs() {
+    let run = |baro_kpa, ms| {
+        let mut c = Controller::new(cal(), None).unwrap();
+        hold(&mut c, Readings { rpm: 0.0, map_kpa: Some(101.0), baro_kpa: Some(101.0), ..warm() }, 1500);
+        hold(&mut c, Readings { baro_kpa, ..warm() }, ms);
+        c.baro_kpa
+    };
+    close(run(Some(80.0), 8000), 80.0);
+    assert!(run(Some(80.0), 20) > 100.0, "but not in a blink");
+    assert_eq!((run(None, 8000), run(Some(10.0), 8000)), (101.0, 101.0));
+    // at key-on at once, before anything has stood for long
+    let mut c = Controller::new(cal(), None).unwrap();
+    hold(&mut c, Readings { rpm: 0.0, baro_kpa: Some(75.0), ..warm() }, 1);
+    assert_eq!(c.baro_kpa, 75.0);
+}
+
+/// By speed, for the pulse and for what the port walls have given by the time the valve closes.
+#[test]
+fn the_end_of_injection_goes_by_the_speed() {
+    let k = cal();
+    let mut inj_end_btdc_deg = k.inj_end_btdc_deg;
+    inj_end_btdc_deg.y[4..].fill(500.0);
+    let mut c = Controller::new(Calibration { inj_end_btdc_deg, ..k }, None).unwrap();
+    let mut end = |rpm| { hold(&mut c, Readings { rpm, ..warm() }, 1); (plan(&c, 0).inj_end_btdc_deg, c.lead()) };
+    assert_eq!((end(2000.0), end(3500.0).0, end(5000.0)), ((400.0, 280.0 / 720.0), 450.0, (500.0, 380.0 / 720.0)));
+}
+
+/// A blown engine: torque is a share of what it makes at its own full pressure, and a pressure on its way past the air's is looked
+/// ahead to.
+#[test]
+fn full_torque_may_need_more_than_the_air_pressure() {
+    let mut map_estimate = flat(500.0, 600.0, 0.0, 9.0, 40.0);
+    map_estimate.z[11] = [200.0; 12];
+    let mut c = Controller::new(Calibration { full_kpa: 200.0, map_estimate, ..cal() }, None).unwrap();
+    hold(&mut c, warm(), 100);
+    close(c.torque_pct(100.0), 50.0);
+    assert!(c.throttle_pct(99.0) > 97.0);
+    let ahead = hold(&mut c, Readings { tps_pct: Some(100.0), map_kpa: Some(95.0), ..warm() }, 5).map_kpa;
+    assert!(ahead > 105.0, "{ahead}");
+}
+
+/// The manifold's sensor reads 2 kPa high: so must the air pressure, at rest and up the mountain, or an idling engine is given
+/// the wrong throttle. A sensor that is far off is broken, and is not followed.
+#[test]
+fn two_pressure_sensors_that_differ_are_made_to_agree() {
+    let run = |map, up| {
+        let mut c = Controller::new(cal(), None).unwrap();
+        hold(&mut c, Readings { rpm: 0.0, map_kpa: Some(map), baro_kpa: Some(100.0), ..warm() }, 1500);
+        let at_rest = c.baro_kpa;
+        hold(&mut c, Readings { baro_kpa: Some(up), ..warm() }, 9000);
+        (at_rest, c.baro_kpa)
+    };
+    let (rest, up) = run(102.0, 80.0);
+    close(rest, 102.0);
+    close(up, 82.0);
+    close(run(60.0, 80.0).1, 80.0);
+}
+
+/// While the starter turns an engine whose speed is not known yet, its manifold is no measure of the air outside.
+#[test]
+fn a_cranked_manifold_is_not_the_air_pressure() {
+    for baro_kpa in [None, Some(101.0)] {
+        let mut c = Controller::new(cal(), None).unwrap();
+        let rest = Readings { rpm: 0.0, map_kpa: Some(99.0), baro_kpa, ..warm() };
+        hold(&mut c, rest, 1200);
+        hold(&mut c, Readings { turning: true, map_kpa: Some(96.5), ..rest }, 2000);
+        close(c.baro_kpa, 99.0);
+        // and the wait begins again when it stops
+        hold(&mut c, Readings { map_kpa: Some(96.5), ..rest }, 900);
+        close(c.baro_kpa, 99.0);
+    }
 }

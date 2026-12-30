@@ -1,0 +1,34 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  microcontroller:
+    name: Builds for the microcontroller
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+      - run: cargo check --locked -p lughesen-core -p lughesen-hal -p lughesen-board --target thumbv7em-none-eabihf
+
+  test:
+    name: Tests, ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: firmware
+            packages: -p lughesen-core -p lughesen-hal -p lughesen-board
+          - part: engine bench
+            packages: -p lughesen-sim
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+      - run: cargo test --locked --release --no-fail-fast ${{ matrix.packages }}

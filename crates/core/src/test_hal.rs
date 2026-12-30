@@ -1,5 +1,5 @@
 //! Hardware for unit tests.
-use lughesen_hal::{Adc, AnalogId, Level, Note, OutputId, OutputScheduler, Pwm, ScheduleError, Slot, Telemetry, Ticks, Timebase, WallClock, Watchdog};
+use lughesen_hal::{Adc, AnalogId, Barometer, Level, Note, OutputId, OutputScheduler, Pwm, ScheduleError, Slot, Telemetry, Ticks, Timebase, WallClock, Watchdog};
 
 /// Six compare slots on a 1 MHz clock; records every output edge.
 #[derive(Default)]
@@ -19,6 +19,7 @@ impl Timebase for Hal {
     fn tick_hz(&self) -> u32 { 1_000_000 }
 }
 impl WallClock for Hal { fn clock_s(&self) -> Option<u32> { Some(self.now / 1_000_000) } }
+impl Barometer for Hal { fn baro_kpa(&self) -> Option<f32> { None } }
 impl OutputScheduler for Hal {
     fn schedule(&mut self, slot: Slot, out: OutputId, level: Level, at: Ticks) -> Result<(), ScheduleError> {
         assert!(at.is_ahead_of(self.now()), "scheduled in the past");

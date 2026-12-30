@@ -40,7 +40,7 @@ on the pedal [6], and so do we.
 
 * **The feature asks for a depth that shrinks.** By the clock, or by the speed if that falls sooner: from the *back* speed the last cylinder is due within 250 rpm. So the return is slow in gear and
   as good as at once in neutral, and nothing needs to know which it is.
-* **DECIDE picks the cylinders**, evenly spread over the firing order: of eight, every other one makes a cut of a half. A shallower cut is always part of a
+* **DECIDE picks the cylinders**, from both cylinder banks alike (`banks`), and evenly spread over the firing order: of eight, every other one makes a cut of a half. A shallower cut is always part of a
   deeper one, so a cylinder that has its fuel back, and its port wet again, keeps it.
 * **The settings are times for the whole return**, not for one cylinder, because a feature does not know how many there are. The base tune multiplies.
 * The order is the same every time. A cut that is *held* at part depth, as a rev limiter's may be, should rotate it; that comes with the first of those.
@@ -75,7 +75,7 @@ Ford 2.9 BOB, GM LS1, Mazda BP-4W; "corners" are every part at min, typical or m
 | Coasting down in gear, 4500 to 1000 rpm, 20 and 90 °C | 18, all corners | no injections; back 490-960 rpm above idle; λ of every cylinder 0.77-1.25 from its second charge on |
 | All the torque that comes back with the fuel | the same 18 | 10-23 Nm on the Ford and the Mazda, 16-31 Nm on the LS1 |
 | Revved in neutral and let go, 20 and 90 °C | 17, all corners | lowest 95 % of idle speed |
-| The 18th: LS1, least friction, 90 °C, let go at 16 slightly different moments | 16 | lowest 85-94 % of idle speed |
+| The 18th: LS1, least friction, 90 °C, let go at 16 slightly different moments | 16 | lowest 70-86 % of idle speed; at 96 moments also no less than 70 %. It read 85-94 % while a start [mistook the air pressure](2026-12-29-idle-design.md#6a-air-pressure), which opened the throttle too far. Neither idle's settings nor an earlier *back* speed change it much |
 | The same at 35, 50, 65 and 80 °C | 12, typical parts | lowest 95 % of idle speed |
 | Gear change of 0.3 s; engine at -20 °C | 3 each | no cut, no misfire; a port still wet may skip an injection |
 

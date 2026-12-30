@@ -108,6 +108,11 @@ pub trait WallClock {
     fn clock_s(&self) -> Option<u32>;
 }
 
+pub trait Barometer {
+    /// Air pressure, kPa, by the board's own sensor. None: there is none, or it does not answer.
+    fn baro_kpa(&self) -> Option<f32>;
+}
+
 pub trait OutputScheduler {
     /// Drive `out` to `level` when the master timer reaches `at`, and tell `Firmware::on_compare`. The caller picks
     /// the slot, because only the caller knows which `on_compare` it has yet to hear. An edge whose time goes by
@@ -217,8 +222,8 @@ pub trait Spi {
     fn spi_rx(&self, dev: SpiDev) -> &[u8];
 }
 
-pub trait Hal: Timebase + WallClock + OutputScheduler + Gpio + Watchdog + Readback + Telemetry + Pwm + Adc + KnockCapture + Spi {}
-impl<T: Timebase + WallClock + OutputScheduler + Gpio + Watchdog + Readback + Telemetry + Pwm + Adc + KnockCapture + Spi> Hal for T {}
+pub trait Hal: Timebase + WallClock + Barometer + OutputScheduler + Gpio + Watchdog + Readback + Telemetry + Pwm + Adc + KnockCapture + Spi {}
+impl<T: Timebase + WallClock + Barometer + OutputScheduler + Gpio + Watchdog + Readback + Telemetry + Pwm + Adc + KnockCapture + Spi> Hal for T {}
 
 /// Entry points the HAL calls (interrupt handlers on the MCU).
 pub trait Firmware<H: Hal> {

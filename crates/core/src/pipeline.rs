@@ -1,7 +1,7 @@
 //! Control priority: sense, judge, ask, decide, limit, act; then earn the watchdog. Design section 5.
 use crate::{control::{Calibration, Controller}, facts::{EngineState, Facts}, heat::AtShutOff, features::{self, Features}, request::{Decision, decide},
     scheduler::MAX_CYLINDERS, sensors::{Readings, Sensors, SensorsConfig}, throttle::{Bridge, Throttle, ThrottleCal}, wires::{PlanIn, PositionOut}};
-use lughesen_hal::{Adc, Note, OutputScheduler, Pwm, Telemetry, Timebase, WallClock, Watchdog};
+use lughesen_hal::{Adc, Barometer, Note, OutputScheduler, Pwm, Telemetry, Timebase, WallClock, Watchdog};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PipelineConfig {
@@ -56,7 +56,7 @@ impl<'a> Pipeline<'a> {
     pub fn at_shut_off(&self) -> Option<AtShutOff> { self.engine.at_shut_off() }
 
     /// One millisecond. Whoever calls this then wakes Angle.
-    pub fn step<H: Adc + OutputScheduler + Pwm + Telemetry + Timebase + WallClock + Watchdog>(&mut self, hal: &mut H) {
+    pub fn step<H: Adc + Barometer + OutputScheduler + Pwm + Telemetry + Timebase + WallClock + Watchdog>(&mut self, hal: &mut H) {
         let mut flow = Flow::default();
 
         let position = self.position.read();
@@ -64,7 +64,7 @@ impl<'a> Pipeline<'a> {
         let expected_map = self.engine.expected_map(&self.sensors.readings());
         self.sensors.on_tick(hal, &position.turn, expected_map);
         flow.pass(Stage::Sense);
-        self.facts = self.engine.judge(&Readings { clock_s: hal.clock_s(), ..self.believed() });
+        self.facts = self.engine.judge(&Readings { clock_s: hal.clock_s(), baro_kpa: hal.baro_kpa(), turning: position.turning, ..self.believed() });
         flow.pass(Stage::Judge);
         let requests = self.features.ask(&self.facts, &self.decision);
         flow.pass(Stage::Ask);

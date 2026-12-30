@@ -144,6 +144,8 @@ fn calibration(d: &EngineData, inj: &InjectorSpec, coil: &CoilSpec, fuel: FuelSy
     Calibration {
         displacement_cc: (d.geometry().vd * 1e6) as f32,
         cylinders: d.geometry.cylinders as u8,
+        banks: from_fn(|k| d.geometry.bank(k)),
+        full_kpa: 101.3,
         stoich_afr: AFR_ST as f32,
         load: LoadSource::ManifoldPressure,
         ve: grid(speeds(max), kpa, |r, p| d.ve(r, p * 1e3)),
@@ -172,7 +174,8 @@ fn calibration(d: &EngineData, inj: &InjectorSpec, coil: &CoilSpec, fuel: FuelSy
             max_duty: 0.75,
         },
         richest: 0.75,
-        inj_end_btdc_deg: 400.0,
+        // one angle at every speed, until an engine is measured
+        inj_end_btdc_deg: Curve { x: speeds(max), y: [400.0; 8] },
         film: FilmCal { stick: curve(WALL, WALL.map(|t| film.stick(t as f64))), dry_s: curve(WALL, WALL.map(|t| film.dry_s(t as f64))),
             // Estimates. Warm, 3 to 6 do about equally well: docs/firmware/2026-12-30-fuelling-architecture.md, section 1.
             may_dry_faster: curve(WALL, [1.25, 1.25, 1.25, 1.25, 1.25, 4.8, 6.0, 6.0]), leanest: 1.1, richest: 0.7, rise_c: film.rise_k as f32, rise_s: film.rise_s as f32 },
@@ -224,7 +227,7 @@ fn idle(d: &EngineData) -> idle::Settings {
     // the manifold's time constant: its volume against what the cylinders draw
     let fill_s = d.air.manifold_l / (d.ve(warm, 25e3) * displacement * 1e3 * warm / 120.0);
     let p = 6.0 / agility;
-    idle::Settings { target_rpm: curve(target), torque_pct: curve(torque), start_pct: 10.0, start_s: 1.5, reserve_pct: (LOAD_NM / nm) as f32,
+    idle::Settings { target_rpm: curve(target), torque_pct: curve(torque), start_pct: curve([10.0; 8]), start_s: 1.5, reserve_pct: (LOAD_NM / nm) as f32,
         p: p as f32, i: (2.2 * p) as f32, most_trim_pct: 8.0, learn_within_rpm: 300.0, learn_after_s: 3.0, lead_s: (0.7 * fill_s) as f32, least_charge: 0.8 }
 }
 
@@ -299,6 +302,14 @@ mod tests {
     use super::*;
 
     /// Best sparks from sweeps of the bench engines on the dyno (steps of 4 deg): rpm, kPa, deg BTDC.
+    #[test]
+    fn the_tune_knows_the_banks() {
+        for (engine, banks) in [("ford_bob", [0, 1, 0, 1, 0, 1, 0, 0]), ("gm_ls1", [0, 1, 0, 1, 1, 0, 1, 0]), ("mazda_bp4w", [0; 8])] {
+            let d = EngineData::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("engines/{engine}.toml"))).unwrap();
+            assert_eq!(from_fn(|k| d.geometry.bank(k)), banks, "{engine}");
+        }
+    }
+
     #[test]
     fn the_spark_table_is_near_best_torque_at_part_load() {
         for (engine, best) in [

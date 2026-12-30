@@ -277,6 +277,7 @@ where
     let knock = knock_bank(cfg, base, &board, analog_seed ^ 0x6b6e_6f63_6b00)?;
     let mut world = World::new(wcfg, board, plant, faults, fw, rng)?;
     world.hal.analog = bank;
+    if cfg.engine.as_ref().is_some_and(|e| !e.barometer) { world.hal.baro_kpa = None; }
     // the engine was shut off at 0 s on the clock
     if let Some(s) = cfg.engine.as_ref().and_then(|e| e.soak) { world.hal.clock_from_s = s.clock.then_some((s.minutes * 60.0) as u32); }
     world.hal.knock = knock;

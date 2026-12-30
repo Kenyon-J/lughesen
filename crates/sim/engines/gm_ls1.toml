@@ -9,6 +9,7 @@ rod_mm = 154.9
 compression = 10.1
 cylinders = 8
 firing_order = [1, 8, 7, 2, 6, 5, 4, 3]
+bank2 = [2, 4, 6, 8]
 idle_rpm = 600.0
 max_rpm = 6000.0
 
@@ -90,6 +91,7 @@ torque_rpm = 4400.0
 "geometry.bore_mm" = "Summit Racing LS spec sheet / Wikipedia GM LS: 99 mm"
 "geometry.stroke_mm" = "same: 92 mm"
 "geometry.compression" = "LS engine tables: 10.1:1 (1997-2000; others say 10.2)"
+"geometry.bank2" = "commonly published: odd cylinders on the left bank, even on the right (not confirmed by a primary source here)"
 "geometry.firing_order" = "commonly published LS order 1-8-7-2-6-5-4-3 (not confirmed by a primary source here)"
 "geometry.rod_mm" = "estimate: 6.098 in rods"
 "geometry.max_rpm" = "LS references: redline about 6000"

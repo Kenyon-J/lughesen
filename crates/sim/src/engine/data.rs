@@ -21,11 +21,19 @@ pub struct GeometrySpec {
     pub compression: f64,
     pub cylinders: usize,
     pub firing_order: Vec<u32>,
+    /// The cylinders of a V engine's second bank.
+    #[serde(default)]
+    pub bank2: Vec<u32>,
     /// Compression TDC of each firing position (cycle degrees); default even spacing.
     #[serde(default)]
     pub firing_angles_deg: Option<Vec<f64>>,
     pub idle_rpm: f64,
     pub max_rpm: f64,
+}
+
+impl GeometrySpec {
+    /// Bank of a firing position, 0 or 1.
+    pub fn bank(&self, position: usize) -> u8 { self.firing_order.get(position).is_some_and(|c| self.bank2.contains(c)) as u8 }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

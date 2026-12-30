@@ -198,6 +198,23 @@ and pressure; key-off and restart in one run; port films that dry meanwhile. The
 | `injector.dead_ms`, `dead_ms_per_bar` | curve and slope | **done:** `injector.dead_ms` table, V × bar |
 | `film.stick`, `film.dry_s` | curves by wall °C | the same, times `film.stick_load`, `film.dry_load`: tables, rpm × kPa, **all 1.0** until measured |
 
+Four more changed shape, or came in, before the settings freeze:
+
+| Setting | Was | Is |
+|---|---|---|
+| `inj_end_btdc_deg` | one angle | curve by rpm; the base tune keeps 400° at every speed until an engine is measured |
+| `idle.start_pct` | one share | curve by coolant °C; the base tune keeps 10 % at every temperature |
+| `banks` | not there | bank of each firing position, 0 or 1. A cut takes from both alike |
+| `full_kpa` | a constant, 101.3 | scalar: the manifold pressure of full torque. More than the air's for a blown engine |
+
+**Checked and left as they are:**
+
+* **`late_spark` stays one curve.** On the bench, 15° and 25° later than the best spark leave 93–98 % and 82–90 % of the work of the charge, on three engines, at 900 to 5500 rpm, at part throttle and full. So
+  one curve is within some 5 % everywhere. This is the bench's burn model, not a measured engine.
+* **Boost** needs no other shape. The tables have their own pressure axes, the map estimate goes to 500 kPa, and torque in % is a share of `full_kpa`. Boost *control* and its limits would be a new feature with new settings.
+* **Battery dips while cranking.** The dead time of a pulse is reckoned with the battery as it is just before. With the battery swinging by 1 V either way at each compression (the bench otherwise has none), cranking pulses were
+  within 3.5 % of the fuel they were meant to give; with 2 V either way, within 4 %. Nothing to correct.
+
 New ones:
 
 | Setting | Type | Unit |
@@ -223,9 +240,9 @@ Unchanged: `ve`, `lambda`, `coolant_share`, `crank`, `after_start`, `warm_up`, `
 2. **Injector:** bench slope, then the curve, dead-time table and checks; `burnable_pct`. *Built.*
 3. **Return in steps:** `cut` in place of `no_fuel`, decided by the arbiter like any other request. *Built.*
 4. **Heat soak:** bench, then charge temperature and hot restart. *Built.*
-5. **`cal`: settings, storage, tuning link.** All shapes are now settled.
+5. **`cal`: settings, storage, tuning link.** All shapes are now settled, and the last ones changed before the freeze are in section 6.
 6. **Closed loop:** fast trim, learned trim, then the learned wall.
-7. **Throttle monitor.** Still before any electronic throttle runs a real engine. It must also bound the throttle of an engine that is starting or standing: where the air pressure is low, or measured too low, idle's wish for a start
+7. **Throttle monitor.** Still before any electronic throttle runs a real engine. **It must allow for the least air,** which can hold up torque after the foot comes off: 268 Nm half a second later on the LS1 at 20 °C ([injector design](2026-12-30-injector-design.md), section 3). So: how much push, for how long, is acceptable is decided here, and the monitor's limit and `least_air.most_pct` are set together. It must also bound the throttle of an engine that is starting or standing: where the air pressure is low, or measured too low, idle's wish for a start
    cannot be met and the throttle goes fully open (70 kPa: from 70 % torque).
 8. **Microcontroller and board.**
 

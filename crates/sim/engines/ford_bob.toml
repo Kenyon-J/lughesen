@@ -9,6 +9,7 @@ rod_mm = 130.55
 compression = 9.7
 cylinders = 6
 firing_order = [1, 4, 2, 5, 3, 6]
+bank2 = [4, 5, 6]
 idle_rpm = 730.0
 max_rpm = 6250.0
 
@@ -101,6 +102,7 @@ torque_rpm = 4250.0
 "geometry.firing_order" = "same sheet: 1-4-2-5-3-6"
 "geometry.idle_rpm" = "same sheet: N=730"
 "geometry.max_rpm" = "same sheet: 6150, 6250"
+"geometry.bank2" = "see geometry.layout"
 "geometry.layout" = "owner-confirmed: 60 degree V6, cylinders 1-2-3 on one bank and 4-5-6 on the other (same block as the non-Cosworth 2.9). Even 120 degree firing: a 60 degree V6 needs split crankpins for that (three shared pins would fire unevenly), consistent with firing order 1-4-2-5-3-6 and the 4 main bearings on the spec sheet"
 "valves" = "same sheet: inlet opens 8 BTDC, closes 62 ABDC; exhaust opens 56 BBDC, closes 14 ATDC"
 "published" = "same sheet: 154,5 kW DIN at 6000; 286,6 Nm DIN at 4250"

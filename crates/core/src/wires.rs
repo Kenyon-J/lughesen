@@ -37,19 +37,21 @@ pub struct Position {
     /// Counts the injections given to each cylinder, wrapping. A count, so that none is missed or taken twice however
     /// often it is read.
     pub injections: [u8; MAX_CYLINDERS],
+    /// Crank edges keep coming, whether or not they tell the position yet.
+    pub turning: bool,
     pub turn: Turn,
 }
-const POSITION_WORDS: usize = 8;
+const POSITION_WORDS: usize = 9;
 
 impl Words<POSITION_WORDS> for Position {
     fn to_words(self) -> [u32; POSITION_WORDS] {
         let [a, b, c, d, e, f, g, h] = self.injections;
         let [t0, t1, t2, t3, t4] = self.turn.to_words();
-        [self.runs, u32::from_le_bytes([a, b, c, d]), u32::from_le_bytes([e, f, g, h]), t0, t1, t2, t3, t4]
+        [self.runs, u32::from_le_bytes([a, b, c, d]), u32::from_le_bytes([e, f, g, h]), self.turning as u32, t0, t1, t2, t3, t4]
     }
-    fn from_words([runs, low, high, t0, t1, t2, t3, t4]: [u32; POSITION_WORDS]) -> Self {
+    fn from_words([runs, low, high, turning, t0, t1, t2, t3, t4]: [u32; POSITION_WORDS]) -> Self {
         let ([a, b, c, d], [e, f, g, h]) = (low.to_le_bytes(), high.to_le_bytes());
-        Position { runs, injections: [a, b, c, d, e, f, g, h],
+        Position { runs, injections: [a, b, c, d, e, f, g, h], turning: turning != 0,
             turn: Turn::from_words([t0, t1, t2, t3, t4]) }
     }
 }

@@ -53,9 +53,10 @@ Then the fuelling, in the order of the review (`docs/firmware/2026-12-30-fuellin
 | 2. Injector model with a curve for short pulses, on the bench first; least air that still burns (`docs/firmware/2026-12-30-injector-design.md`) | done on the bench |
 | 3. Fuel returns in steps after a cut: a depth of cut, decided like every other request (`docs/firmware/2026-12-29-overrun-design.md`, section 3) | done on the bench |
 | 4. Heat soak and hot restarts (`docs/firmware/2026-12-30-hot-restart-design.md`) | done on the bench; what is known at shut-off is stored with step 5 |
+| 4a. Last changes of shape before the settings freeze (`docs/firmware/2026-12-30-fuelling-architecture.md`, section 6); CI | done on the bench |
 | 5. Settings schema, tuning link and storage | next |
 | 6. Closed-loop fuelling, with learned trims and a learned wall | planned |
-| 7. Throttle monitor, before any electronic throttle runs on an engine; also a limit on the opening at a start, which thin air can drive fully open | planned |
+| 7. Throttle monitor, before any electronic throttle runs on an engine; also a limit on the opening at a start, which thin air can drive fully open; and how long the least air may hold up torque after the foot comes off (268 Nm after 0.5 s on the LS1 at 20 °C) | planned |
 | 8. Microcontroller and dev board (step 2 of the table above) | planned |
 
 ## Tier 0 — optional interim (not part of this firmware)

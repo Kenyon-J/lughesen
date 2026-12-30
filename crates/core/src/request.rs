@@ -38,7 +38,8 @@ pub struct Offer<'a> {
     pub torque_pct: f32,
     /// Share of that torque left, by degrees later than the table's spark. Falls from 1.
     pub late_spark: &'a Curve<6>,
-    pub cylinders: u8,
+    /// The firing positions, in the order in which a cut takes them: [`cut_order`].
+    pub cut_order: &'a [u8],
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -83,19 +84,35 @@ pub fn decide(offer: &Offer, requests: impl IntoIterator<Item = (Id, Request)>) 
     if air.value <= enough { air = Bid::none(enough); }
     let spark = spark_for(offer, torque.value, air.value - torque.value);
     let limited = latest.value < spark;
-    let without_fuel = spread(cut.value, offer.cylinders);
+    let without_fuel = first(cut.value, offer.cut_order);
     Decision { torque_pct: torque.value, at_least_pct: at_least.value, air_pct: air.value, air_by: air.by, lowest_pct,
         spark_btdc: if limited { latest.value } else { spark }, torque_by: torque.by, spark_by: latest.by.filter(|_| limited),
         cut: without_fuel, cut_by: cut.by.filter(|_| without_fuel != 0) }
 }
 
-/// Which cylinders make up this share of them, a bit for each firing position: as evenly apart as can be, so that the engine
-/// pulls evenly. A deeper cut adds to a shallower one, so a cylinder whose port has been wetted again keeps its fuel.
-fn spread(share: f32, cylinders: u8) -> u8 {
-    const BITS: u32 = MAX_CYLINDERS.trailing_zeros();
-    let count = (share * cylinders as f32 + 0.5) as usize;
-    // counting with the bits reversed goes 0, 4, 2, 6, 1, 5, 3, 7
-    (0..MAX_CYLINDERS as u8).map(|k| k.reverse_bits() >> (u8::BITS - BITS)).filter(|i| *i < cylinders).take(count).fold(0, |set, i| set | 1 << i)
+/// The cylinders that make up this share of them, a bit for each firing position. A deeper cut adds to a shallower one, so a
+/// cylinder whose port has been wetted again keeps its fuel.
+fn first(share: f32, order: &[u8]) -> u8 {
+    let count = (share * order.len() as f32 + 0.5) as usize;
+    order.iter().take(count).fold(0, |set, i| set | 1 << i)
+}
+
+/// In which order the firing positions lose their fuel. Each is taken from the bank that has lost fewer, or from both if they are
+/// even, so that no exhaust gets all the unburned air; then as far as can be from those gone already, so that the engine pulls evenly; then as far as can be from the last.
+pub fn cut_order(banks: &[u8; MAX_CYLINDERS], cylinders: u8) -> [u8; MAX_CYLINDERS] {
+    let n = cylinders.min(MAX_CYLINDERS as u8);
+    let mut order = [0; MAX_CYLINDERS];
+    for k in 0..n as usize {
+        let gone = &order[..k];
+        let apart = |a: u8, b: u8| { let d = a.abs_diff(b); d.min(n - d) };
+        let gone_from = |bank: u8| gone.iter().filter(|i| banks[**i as usize] == bank).count();
+        let merit = |i: &u8| {
+            let near = gone.iter().map(|g| apart(*i, *g)).min().unwrap_or(0);
+            (core::cmp::Reverse(gone_from(banks[*i as usize])), near, gone.last().map_or(0, |g| apart(*i, *g)), core::cmp::Reverse(*i))
+        };
+        if let Some(next) = (0..n).filter(|i| !gone.contains(i)).max_by_key(merit) { order[k] = next; }
+    }
+    order
 }
 
 /// The spark that gives the torque from the air there is. Only with air to spare by intent: otherwise the air alone sets the

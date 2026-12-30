@@ -380,6 +380,9 @@ pub struct EngineRun {
     #[serde(default = "on")]
     pub fuel_film: bool,
     /// The engine starts hot, having stood with the key off (`soak = { minutes = 30.0 }`): coolant and air before that as in the profile.
+    /// The board has a sensor for the air pressure.
+    #[serde(default = "yes")]
+    pub barometer: bool,
     #[serde(default)]
     pub soak: Option<crate::engine::soak::Stood>,
     #[serde(default = "lp")]

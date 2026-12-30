@@ -60,7 +60,7 @@ All follow from the engine file (`crates/sim/src/tune.rs`), so there is one rule
 | `i` | 2.2 x p |
 | `lead_s` | 0.7 x the manifold's fill time at idle |
 | `reserve_pct` | 10 Nm |
-| `start_pct`, `start_s` | 10 %, fading over 1.5 s (estimates) |
+| `start_pct`, `start_s` | 10 % at every coolant temperature (a curve, so an engine can be tuned for less when warm), fading over 1.5 s (estimates) |
 | target speeds | the engine's warm idle, up to 600 rpm more at the cold end (estimates) |
 
 **How much room is there?** Each was moved alone, over every engine, corner and temperature below:
@@ -86,8 +86,8 @@ max together.
 | Test | Cases | Demanded | Worst seen |
 |---|---|---|---|
 | Holds its speed, -20 to 90 °C | 45 | mean within 30 rpm, spread under 15 %, no misfire after 5 s | mean 5 rpm off |
-| 10 Nm it was not told about, on and off | 18 | dips to no less than 70 % | 75 % warm (Mazda, min), 88 % at 20 °C |
-| Half pedal for half a second, then off | 27 | dips to no less than 65 %, then holds | 80 % warm (LS1, min), 84 % at -20 °C (Mazda) |
+| 10 Nm it was not told about, on and off | 18 | dips to no less than 70 % | 73 % warm (Mazda, min), 88 % at 20 °C |
+| Half pedal for half a second, then off | 27 | dips to no less than 65 %, then holds | 79 % warm (LS1, min), 76 % at -20 °C (LS1) |
 | Throttle position lost | 9 | runs on, plate at its springs | 7.0°, 1900-4060 rpm; 1100-1980 since the [overrun cut](2026-12-29-overrun-design.md) |
 | Pedal | 3 | torque rises from the first touch, and full pedal is full throttle | pass |
 
@@ -101,10 +101,19 @@ max together.
 * **At -20 °C** a blip leaves the ports wet for some 12 s. Until they are dry the speed hunts; it does not stall. The test looks for
   a steady idle from 25 s after it.
 * **The first touch of the pedal steps the torque** by up to about 25 Nm (LS1, 2500 rpm), as idle lets its reserve go.
-* **A start flares** to at most 2.6 times the target, warm. Starting torque is one number for all temperatures.
+* **A start flares** to at most 2.6 times the target, warm. Starting torque can now go by temperature; the base tune does not use that yet.
 * **Limp is loud.** With the springs holding the plate, a free engine revs to about 4000 rpm. The overrun cut now holds it below 2000 with the
   foot off; a limit that does not depend on the pedal belongs to the throttle monitor.
 * **The engine model** has its own weak spots at idle; see the [bench design](../bench/2026-11-28-engine-trigger-design.md), section 12.
+
+## 6a. Air pressure
+
+Throttle and torque need the pressure of the air outside. A board with a sensor for it follows it while driving, uphill too. Two sensors never read quite alike, and it is the manifold's that says how much air an engine
+gets. So what they differ by at rest (after 1 s, and up to 5 kPa) is added to the other's reading. Without such a sensor, or if it is lost, the manifold of an engine at rest serves, and its last reading until the next stop. On the
+bench the two ways hold the throttle within 0.5 % of each other.
+
+*2026-12-30:* this uncovered a fault. "At rest" meant that no speed was known, and that is also so in the first turns of a start. A slow starter had emptied the manifold to 90 kPa by then, and that was
+taken for the air outside. The throttle was then opened about a fifth too far. Now no crank tooth may have come either.
 
 ## 7. Not there yet
 

@@ -5,7 +5,7 @@ const CLT: [f32; 8] = [-40.0, -20.0, 0.0, 20.0, 40.0, 60.0, 70.0, 90.0];
 
 fn idle() -> Idle {
     Idle::new(Settings { target_rpm: Curve { x: CLT, y: [1300.0, 1300.0, 1200.0, 1050.0, 950.0, 850.0, 800.0, 800.0] }, torque_pct: Curve { x: CLT, y: [20.0; 8] },
-        start_pct: 10.0, start_s: 4.0, reserve_pct: 2.0, p: 0.02, i: 0.01, most_trim_pct: 5.0, learn_within_rpm: 300.0, learn_after_s: 3.0, lead_s: 0.2, least_charge: 0.8 }).unwrap()
+        start_pct: Curve { x: CLT, y: [10.0; 8] }, start_s: 4.0, reserve_pct: 2.0, p: 0.02, i: 0.01, most_trim_pct: 5.0, learn_within_rpm: 300.0, learn_after_s: 3.0, lead_s: 0.2, least_charge: 0.8 }).unwrap()
 }
 
 /// Warm, long after the start, foot off.
@@ -130,4 +130,14 @@ fn learns_nothing_while_the_fuel_is_off() {
     let mut i = idle();
     hold_while(&mut i, at(900.0), &Decision { cut_by: Some(crate::request::Id(0)), ..Decision::default() }, 5000);
     assert_eq!(i.trim_pct, 0.0);
+}
+
+/// A warm engine catches with less than a cold one.
+#[test]
+fn the_extra_for_a_start_goes_by_the_coolant() {
+    let mut i = idle();
+    i.s.start_pct.y[7] = 2.0;
+    let mut ask = |clt_c| i.ask(&Facts { state: EngineState::Cranking, readings: Readings { clt_c, rpm: 200.0, ..Readings::default() }, ..Facts::default() }, &Decision::default()).at_least_pct;
+    // twice the torque, because the speed is far below the target
+    assert_eq!((ask(-40.0), ask(90.0)), (60.0, 44.0));
 }

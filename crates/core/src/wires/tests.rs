@@ -13,7 +13,7 @@ fn everything_survives_the_crossing() {
     for e in [Event::Crank(Ticks(u32::MAX)), Event::Cam(Ticks(7)), Event::Fired(Slot(5))] {
         assert_eq!(Event::from_words(e.to_words()), e);
     }
-    let p = Position { runs: 9, injections: [1, 2, 3, 4, 5, 6, 7, 255],
+    let p = Position { runs: 9, injections: [1, 2, 3, 4, 5, 6, 7, 255], turning: true,
         turn: Turn { teeth: 3, rpm: 800.0, map: None } };
     assert_eq!(Position::from_words(p.to_words()), p);
     let e: EnginePlan = core::array::from_fn(|i| Plan { advance_deg: i as f32 - 3.25, dwell_ticks: 3000 + i as u32, inj_end_btdc_deg: 400.0,

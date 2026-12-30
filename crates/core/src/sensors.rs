@@ -194,6 +194,10 @@ pub struct Readings {
     pub rpm: f32,
     /// Seconds on the clock that runs with the key off, when it can be relied on.
     pub clock_s: Option<u32>,
+    /// Air pressure by the board's own sensor.
+    pub baro_kpa: Option<f32>,
+    /// The crank turns, though its speed may not be known yet.
+    pub turning: bool,
 }
 
 pub struct Sensors {
@@ -297,6 +301,8 @@ impl Sensors {
             battery_v: self.battery.filter(|_| self.battery_bad < FAULT_MS).unwrap_or(self.cfg.fallback_v),
             rpm: self.rpm,
             clock_s: None,
+            baro_kpa: None,
+            turning: false,
         }
     }
 }

@@ -58,7 +58,7 @@ impl<'a> Planner<'a> {
         let given = self.scheduler.take_injected();
         for (i, n) in self.injections.iter_mut().enumerate() { *n = n.wrapping_add(given >> i & 1); }
         self.runs = self.runs.wrapping_add(1);
-        self.position.write(Position { runs: self.runs, injections: self.injections, turn: self.averager.turn() });
+        self.position.write(Position { runs: self.runs, injections: self.injections, turning: self.decoder.turning(), turn: self.averager.turn() });
     }
 
     fn follow<H: Timebase + OutputScheduler>(&mut self, hal: &mut H, found: decoder::Event) {

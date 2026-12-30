@@ -59,7 +59,10 @@ impl Injector {
         // not a number asks for nothing either
         if fuel_mg.is_nan() || fuel_mg <= 0.0 || open < 0.5 * self.shortest_ms { return Pulse::default(); }
         let dead = self.dead_ms.at(battery_v, across_bar);
-        let open = open.min(self.max_duty * cycle_s * 1e3 - dead).max(self.shortest_ms);
+        let longest = self.max_duty * cycle_s * 1e3 - dead;
+        // too fast, or too little battery, to open and close at all
+        if longest < self.shortest_ms { return Pulse::default(); }
+        let open = open.clamp(self.shortest_ms, longest);
         Pulse { ms: dead + open, fuel_mg: self.fuel_in(open) * more_flow }
     }
 
@@ -146,5 +149,17 @@ pub(crate) mod tests {
         let bad: [fn(&mut Injector); 9] = [|i| i.flow_mg_ms = 0.0, |i| i.ref_bar = 0.0, |i| i.rail_bar = f32::NAN, |i| i.shortest_ms = -0.1, |i| i.max_duty = 1.0,
             |i| i.open_ms.y[0] = 0.1, |i| i.open_ms.y[3] = i.open_ms.y[2], |i| i.open_ms.x[1] = 0.0, |i| i.dead_ms.z[0][0] = -1.0];
         for (n, f) in bad.into_iter().enumerate() { let mut b = i; f(&mut b); assert!(!b.usable(), "number {n}"); }
+    }
+
+    /// Never longer than its share of the cycle, however short that leaves it: an injector that cannot close would pour.
+    #[test]
+    fn no_pulse_outlasts_its_share_of_the_cycle() {
+        let i = m39();
+        for ms in 1..60 {
+            let cycle_s = ms as f32 * 1e-3;
+            let p = i.pulse(30.0, 3.0, 8.0, cycle_s);
+            assert!(p.ms <= i.max_duty * cycle_s * 1e3 + 1e-4, "{} ms of {ms}", p.ms);
+        }
+        assert_eq!(i.pulse(30.0, 3.0, 8.0, 2e-3), Pulse::default());
     }
 }
